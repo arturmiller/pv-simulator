@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { groundY, hash, hasTile, colCenter, rafters, RAFTER_W, roofOf, roofQ, sgn, tileKey, toWorld } from '../sim/geometry';
-import { eDist, scaffolds } from '../sim/slots';
+import { cableEnd, eDist, scaffolds } from '../sim/slots';
 import type { House, Side, State, V3 } from '../sim/types';
 import { canvasTex, Geo, noiseTex, tileGeometry, TILE_LEN, TILE_ZL, TILE_ZU } from './geo';
 
@@ -190,6 +190,12 @@ export class World {
       any = true; const z = side === 'S' ? 0.72 : 0.32, top = f.ridgeY - Math.abs(z) * f.tan - 0.4;
       g.tube([e.inv[0] + 0.02, top, z], [e.inv[0] + 0.02, e.inv[1] + 0.36, z], 0.02, '#5b636b');
       g.box(0.05, 0.05, 0.05, '#5b636b', e.inv[0] + 0.02, e.inv[1] + 0.34, z);
+      // Beide Adern hängen hinter dem Wechselrichter herunter. Ohne Stecker schaut das blanke Kupfer heraus.
+      for (const pol of ['+', '-'] as const) {
+        const [x, y, zz] = cableEnd(h, st, side, pol), c = pol === '+' ? '#b3281e' : '#1c2126', w = e.inv[0] + 0.012;
+        g.tube([w, e.inv[1] + 0.32, z], [w, e.inv[1], zz + 0.035], 0.005, c, 6).tube([w, e.inv[1], zz + 0.035], [w, y - 0.33, zz + 0.035], 0.005, c, 6).tube([w, y - 0.33, zz + 0.035], [x, y - 0.35, zz], 0.005, c, 6);
+        if (!st.parts[`mc4:${side}:${pol}`]) g.tube([x, y - 0.35, zz], [x, y, zz], 0.005, c, 6).tube([x, y, zz], [x, y + 0.03, zz], 0.0035, '#d98e4a', 6);
+      }
     }
     if (any) { const mm = new THREE.Mesh(g.build(), vc); mm.castShadow = true; this.extra.add(mm); }
     this.syncLaid(st);

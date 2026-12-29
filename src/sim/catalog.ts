@@ -46,7 +46,7 @@ export const ITEMS: Record<Item, ItemInfo> = {
   rail: p('Montageschiene 3,30 m', 'Schiene', 2, 2, 4, 'Mausrad oder ↑ ↓: ablängen. Klick: auf die Haken legen'),
   joiner: p('Schienenverbinder', 'Verbinder', 0, 4, 20, 'An jeden Schienenstoß'),
   wrench: t('Drehmomentschlüssel', 'Drehmo', 'Gedrückt halten und im grünen Bereich loslassen'),
-  tbolt: p('Hammerkopfschraube mit Mutter', 'M10', 0, 10, 60, 'Wird mit dem Drehmomentschlüssel gesetzt'),
+  tbolt: p('Hammerkopfschraube mit Mutter', 'Schrauben', 0, 10, 60, 'Wird mit dem Drehmomentschlüssel gesetzt'),
   cord: t('Richtschnur', 'Schnur', 'Schiene anvisieren, mit dem Mausrad oder ↑ ↓ auf 0 mm bringen'),
   cable: p('Stringkabel mit Clips', 'Kabel', 0, 2, 12, 'An der unteren Schiene jeder Modulreihe entlangführen'),
   pa: p('Erdungsklemme', 'Erdung', 0, 4, 24, 'Eine je Schienenstrang für den Potentialausgleich'),
@@ -61,7 +61,7 @@ export const ITEMS: Record<Item, ItemInfo> = {
   inverter: p('Wechselrichter', 'Wechselr.', 8, 1, 1, 'In den Wandhalter einhängen'),
   battery: p('Batteriespeicher (optional)', 'Speicher', 8, 1, 1, 'Neben den Wechselrichter stellen'),
   crimp: t('Crimpzange', 'Crimpzange', 'Leitungsende am Wechselrichter anvisieren und gedrückt halten'),
-  mc4: p('MC4-Stecker', 'MC4', 0, 4, 8, 'Wird mit der Crimpzange gesetzt'),
+  mc4: p('MC4-Stecker', 'MC4-Stecker', 0, 4, 8, 'Wird mit der Crimpzange gesetzt'),
   label: p('Kabelbeschriftung', 'Schild', 0, 4, 8, 'An jedes Leitungsende'),
 };
 

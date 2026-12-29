@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { BELTS, ITEMS, PHASES, SCAFFOLD, USES } from './sim/catalog';
 import { autobuild } from './sim/auto';
-import { voltageAt } from './sim/electric';
+import { usedSides, voltageAt } from './sim/electric';
 import { Game, hookGap, measurePoints, newState, spindleOk, torqueRange, type MeasurePoint } from './sim/game';
-import { colAt, dist, groundY, rafters, roofOf, tileKey, toWorld } from './sim/geometry';
+import { colAt, dist, fromWorld, groundY, rafters, roofOf, tileKey, toWorld } from './sim/geometry';
 import { cells, hookFits, lines, STOCK } from './sim/plan';
 import { planFaults, scaffoldFaults } from './sim/scaffold';
 import { phaseOf, report, screwInRafter, tasks } from './sim/rules';
@@ -443,7 +443,7 @@ export class App {
   }
   private drawOverlay(): void {
     const g = this.game!, st = g.st; this.ov.clear(); this.ov.visible = this.overlay && !this.menuEl; if (!st.plan.done) return;
-    const pts: number[] = [], hp: number[] = [], L = (a: V3, b: V3, t = pts) => t.push(...a, ...b);
+    const pts: number[] = [], hp: number[] = [], fine: number[] = [], L = (a: V3, b: V3, t = pts) => t.push(...a, ...b);
     const mk: number[] = []; for (const [k, t] of Object.entries(st.tiles)) if (t.mark && !t.out) { const [s, c, r] = k.split(':'), f = roofOf(g.h), u = -f.half + (+c + 0.5) * f.cw, v = (+r + 0.5) * f.cl; for (const e of [-1, 1]) L(toWorld(g.h, s as Side, u - 0.07, v - 0.07 * e, 0.12), toWorld(g.h, s as Side, u + 0.07, v + 0.07 * e, 0.12), mk); }
     // Abgelegte Pfannen umranden, sonst gehen sie auf dem Dach unter
     for (const t of st.laid) if (t.side) { const c = [[-0.16, -0.18], [0.16, -0.18], [0.16, 0.24], [-0.16, 0.24]].map(([a, b]) => toWorld(g.h, t.side!, t.u + a, t.v + b, 0.24)); c.forEach((x, i) => L(x, c[(i + 1) % 4], mk)); }
@@ -452,15 +452,22 @@ export class App {
       if (this.gw !== 'elektrik' && this.gw !== 'abbau' && this.gw !== 'abnahme') for (const c of cells(sp)) { if (st.parts[`module:${side}:${c.r}.${c.c}`]) continue; L(W(c.u0, c.v0), W(c.u1, c.v0)); L(W(c.u1, c.v0), W(c.u1, c.v1)); L(W(c.u1, c.v1), W(c.u0, c.v1)); L(W(c.u0, c.v1), W(c.u0, c.v0)); }
       if (this.gw === 'haken' || this.gw === 'geruest') { const f = roofOf(g.h); for (const l of lines(g.h, side, sp)) rafters(g.h, side, false).forEach((u, ri) => { if (!hookFits(g.h, l, u) || sp.noHook.includes(`${l.r * 2 + l.k}:${ri}`)) return; if (parts(st, 'hook', side).some((h) => hookPos(h).r === l.row && Math.abs(h.p[0] - u) < 0.3)) return; const v = (l.row + 0.5) * f.cl; for (const s of [-1, 1]) L(W(u - 0.09, v - 0.09 * s, 0.14), W(u + 0.09, v + 0.09 * s, 0.14), hp); }); }
     }
+    // Elektrik: die Stellen umranden, an denen der nächste Schritt passiert
+    const es = this.gw === 'elektrik' ? this.elecStep() : null, half = { dc: 0.2, bracket: 0.24, inverter: 0.3, mc4: 0.04, label: 0.04 }[es?.mat as 'dc'];
+    if (es && half) for (const s of slots(g.h, st, es.mat)) {
+      if (s.err) continue;
+      const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]): V3 => { if (es.mat !== 'dc') return [s.p[0] + 0.03, s.p[1] + a * half, s.p[2] + b * half]; const w = fromWorld(g.h, s.side!, s.p); return toWorld(g.h, s.side!, w.u + a * half, w.v + b * half, 0.2); });
+      c.forEach((x, i) => L(x, c[(i + 1) % 4], es.mat === 'mc4' || es.mat === 'label' ? fine : hp));
+    }
     if (this.gw === 'geruest' && !st.released) for (const sc of scaffolds(g.h, st)) { const s = sc.side === 'S' ? 1 : -1; for (const d of [sc.inner, sc.outer]) for (let b = 0; b < sc.bays; b++) L([sc.x[b], groundY(g.h, sc.x[b]) + 0.03, s * d], [sc.x[b + 1], groundY(g.h, sc.x[b + 1]) + 0.03, s * d]); for (const x of sc.x) L([x, groundY(g.h, x) + 0.03, s * sc.inner], [x, groundY(g.h, x) + 0.03, s * sc.outer]); }
     const add = (a: number[], c: string) => { if (!a.length) return; const q = new THREE.BufferGeometry(); q.setAttribute('position', new THREE.Float32BufferAttribute(a, 3)); const m = new THREE.LineSegments(q, new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.95 })); this.ov.add(m); };
     add(pts, '#ffd45e');
-    const strip = (a: number[], c: string) => {
-      if (!a.length) return; const m = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.016, 0.016), new THREE.MeshBasicMaterial({ color: c }), a.length / 6), A = new THREE.Vector3(), B = new THREE.Vector3(), X = new THREE.Vector3(1, 0, 0), M = new THREE.Matrix4();
+    const strip = (a: number[], c: string, w = 0.016) => {
+      if (!a.length) return; const m = new THREE.InstancedMesh(new THREE.BoxGeometry(1, w, w), new THREE.MeshBasicMaterial({ color: c }), a.length / 6), A = new THREE.Vector3(), B = new THREE.Vector3(), X = new THREE.Vector3(1, 0, 0), M = new THREE.Matrix4();
       for (let i = 0; i < a.length / 6; i++) { A.fromArray(a, i * 6); B.fromArray(a, i * 6 + 3); const d = B.clone().sub(A), n = d.length(); m.setMatrixAt(i, M.compose(A.add(B).multiplyScalar(0.5), new THREE.Quaternion().setFromUnitVectors(X, d.normalize()), new THREE.Vector3(n, 1, 1))); }
       m.frustumCulled = false; this.ov.add(m);
     };
-    strip(hp, '#3dff8f'); strip(mk, '#ffffff');
+    strip(hp, '#3dff8f'); strip(fine, '#3dff8f', 0.006); strip(mk, '#ffffff');
   }
   private mpMarks: THREE.Group | null = null;
   private measureMarks(): void {
@@ -512,9 +519,35 @@ export class App {
       }
       case 'schienen': return 'Schienen von unten nach oben auf die Haken legen, ausrichten, dann festziehen.';
       case 'module': return 'Module einzeln vom Materialaufzug holen, verbinden und klemmen.';
-      case 'elektrik': return tasks(g.h, st, 'elektrik').slice(0, 6).every((t) => t.have >= t.need) ? `Am Zählerschrank mit ${key('E')} anschließen, messen und einschalten.` : 'Eine Pfanne neben den Modulen gegen die Durchgangspfanne tauschen. Danach zur Giebelwand rechts am Haus.';
+      case 'elektrik': return this.elecCoach();
       case 'abbau': return st.power ? 'Von oben nach unten abbauen. Die Anker erst lösen, wenn darüber nichts mehr steht.' : 'Das Gerüst wird noch gebraucht, bis die Anlage läuft.';
       default: return `Mit ${key('N')} startest du die Abnahme.`;
+    }
+  }
+  /** Der erste offene Schritt der Elektrik bis zum Zählerschrank: Werkzeug, Material und wie viel davon fehlt */
+  private elecStep(): { tool: Item; mat: Item; left: number } | null {
+    const l = tasks(this.game!.h, this.game!.st, 'elektrik'), k = l.findIndex((t) => t.have < t.need), tool = NEXT.elektrik![k];
+    return tool ? { tool, mat: USES[tool] ?? tool, left: l[k].need - l[k].have } : null;
+  }
+  private elecCoach(): string {
+    const g = this.game!, st = g.st, s = this.elecStep(), roof = this.player!.roof;
+    if (!s) return `Am Zählerschrank mit ${key('E')} anschließen, messen und einschalten.`;
+    if (g.count(s.mat) < 1) {
+      // Kleinteile für die späteren Schritte gleich mitnennen, das spart Wege
+      const later = tasks(g.h, st, 'elektrik').slice(0, 6).map((t, i) => { const m = USES[NEXT.elektrik![i]] ?? NEXT.elektrik![i]; return { m, n: t.need - t.have - g.count(m) }; }).filter((x) => x.n > 0 && x.m !== s.mat && !ITEMS[x.m].bulk);
+      return `${this.depotAt() ? '' : 'Geh zum Lagerplatz vor dem Haus oder zum Materialaufzug. '}Hol mit ${key('F')}: ${[{ m: s.mat, n: s.left }, ...later].map((x) => `${x.n} × ${ITEMS[x.m].name}`).join(', ')}.`;
+    }
+    const us = usedSides(g.h, st), side = us.find((x) => !st.parts[`${s.mat}:${x}`]), on = us.length > 1 && side ? ` (${g.h.sideNames[side]})` : '';
+    const pick = this.tool === s.tool ? '' : `${key('X')} wählt: ${ITEMS[s.tool].name}. `, wall = 'an der Giebelwand rechts am Haus';
+    switch (s.tool) {
+      case 'vent':
+        if (!roof) return `Steig aufs Dach${on}. Dort kommt die Durchgangspfanne neben die Module.`;
+        return st.hand || Object.values(st.tiles).some((t) => t.out) ? `${pick}Setz die Durchgangspfanne in die offene Stelle.` : `Nimm mit den Händen neben den Modulen eine Pfanne heraus${on}. Dort kommt die Durchgangspfanne hin.`;
+      case 'dc': return `${pick}${roof ? '' : 'Steig aufs Dach. '}Klick auf die Durchgangspfanne${on}. Die Leitung läuft von dort bis zur Giebelwand.`;
+      case 'bracket': return `${pick}Bohr den Wandhalter ${wall} fest, linke Maustaste gedrückt halten.`;
+      case 'inverter': return `${pick}Häng den Wechselrichter ${wall} in den Wandhalter.`;
+      case 'crimp': return `${pick}Unter dem Wechselrichter sind die Leitungsenden grün umrandet. Ziel auf eins und halte die linke Maustaste gedrückt.`;
+      default: return `${pick}Klick unter den Steckern auf die grün umrandeten Stellen.`;
     }
   }
   private gauge(): string | null {

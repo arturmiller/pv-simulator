@@ -127,6 +127,12 @@ export function eDist(h: House, st: State): { inv: V3; cab: V3; bat: V3 } {
   return { inv: [x, g + 1.55, 0.55], cab: [x, g + 1.45, -0.75], bat: [x + 0.2, g + 0.55, 1.55] };
 }
 
+/** Wo das Plus- oder Minus-Ende der DC-Leitung unter dem Wechselrichter hängt */
+export function cableEnd(h: House, st: State, side: Side, pol: '+' | '-'): V3 {
+  const e = eDist(h, st).inv;
+  return [e[0] + 0.06, e[1] - 0.5, e[2] + (pol === '+' ? 0.2 : 0.1) - (side === 'N' ? 0.22 : 0)];
+}
+
 function pvSlots(h: House, st: State, item: Item, cut: number): Slot[] {
   const out: Slot[] = [], f = roofOf(h);
   const put = (s: Slot) => { if (!has(st, s.key)) out.push(s); };
@@ -194,8 +200,8 @@ function pvSlots(h: House, st: State, item: Item, cut: number): Slot[] {
       } else for (let c = l.c0; c < l.c1; c++) at(`midc:${l.id}:${c}`, sp.u0 + (c + 1) * 1.154 - 0.01, mod(c) && mod(c + 1));
     }
     if (item === 'dc') { const v = st.parts[`vent:${side}`]; if (v) put({ key: `dc:${side}`, item, p: v.p, q: v.q, a: v.a, b: v.b, r: 0.3, side }); }
-    if (item === 'mc4' || item === 'label') ['+', '-'].forEach((pol, i) => {
-      const e = eDist(h, st).inv, p: V3 = [e[0] + 0.06, e[1] - 0.5 - (item === 'label' ? 0.12 : 0), e[2] + 0.2 - i * 0.1 - (side === 'N' ? 0.22 : 0)];
+    if (item === 'mc4' || item === 'label') (['+', '-'] as const).forEach((pol) => {
+      const p = cableEnd(h, st, side, pol); if (item === 'label') p[1] -= 0.12;
       put({ key: `${item}:${side}:${pol}`, item, p, q: gableQ(), a: p, b: p, r: 0.09, side, err: has(st, `dc:${side}`) ? undefined : 'Hier kommt noch keine DC-Leitung an.' });
     });
   }

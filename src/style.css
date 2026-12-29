@@ -19,6 +19,7 @@ button.main{background:var(--sun);border-color:var(--sun);color:#1b1503;font-wei
 .slot{flex:0 1 72px;min-width:0;height:54px;background:rgba(20,32,43,.82);border:1px solid var(--line);border-radius:5px;padding:4px 3px;font-size:12px;letter-spacing:-.01em;line-height:1.15;text-shadow:none;position:relative;display:flex;flex-direction:column;justify-content:flex-end;text-align:center;overflow:hidden}
 .slot i{position:absolute;left:5px;top:2px;font-style:normal;color:var(--mute);font-size:12px}.slot u{position:absolute;right:5px;top:2px;text-decoration:none;font-weight:600;font-size:13px}.slot u.zero{color:var(--bad)}
 .slot.sel{background:var(--sun);color:#1b1503;border-color:#fff3d0}.slot.sel i,.slot.sel u{color:#1b1503}
+.slot.use{margin-left:-4px;border-left-style:dashed;border-radius:0 5px 5px 0;background:rgba(20,32,43,.6)}.slot.use.on{border-color:var(--sun);color:var(--sun)}.belt .hint .none{color:#ff9c8c}
 .belt .hint{margin:0 auto 6px;font-size:15px;background:rgba(20,32,43,.72);border-radius:5px;padding:3px 12px 5px;width:max-content;max-width:100%;text-shadow:none}.belt .hint b{font-size:17px}.belt.busy .hint{visibility:hidden}
 .toast{position:absolute;left:50%;top:15%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;align-items:center}
 .toast div{background:rgba(20,32,43,.92);border-left:4px solid var(--blue);border-radius:4px;padding:7px 14px;font-size:17px;text-shadow:none;max-width:560px}.toast .bad{border-color:var(--bad)}.toast .good{border-color:var(--ok)}
