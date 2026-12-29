@@ -38,7 +38,7 @@ npm run build:single   # alles in einer HTML-Datei, dist-single/
 | X | nächstes nötiges Teil in die Hand nehmen |
 | E | Leiter, Dach, Zählerschrank |
 | F | Lagerplatz oder Materialaufzug |
-| R, G | Dachpfanne umdrehen, ablegen |
+| Linksklick mit Dachpfanne | auf die offene Stelle einsetzen, sonst ablegen; mit der Flex dreht sie sich von selbst um |
 | H | Schutzausrüstung |
 | B, P | Bauplan, Planvorschau |
 | T, Z, N | Gewerk wechseln, rückgängig, Abnahme |

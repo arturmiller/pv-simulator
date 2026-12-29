@@ -199,7 +199,7 @@ export class World {
     const mat = this.tileMat.clone(); mat.color.set(this.h.tile);
     for (const t of st.laid) {
       const m = new THREE.Mesh(this.tileGeo, mat);
-      if (t.side) { m.quaternion.set(...roofQ(this.h, t.side)); if (t.flipped) m.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI)); m.position.set(...toWorld(this.h, t.side, t.u, t.v - 0.18, t.flipped ? 0.2 : 0.14)); }
+      if (t.side) { m.quaternion.set(...roofQ(this.h, t.side)); m.position.set(...toWorld(this.h, t.side, t.u, t.v - 0.18, 0.14)); }
       else { m.rotation.x = -Math.PI / 2; m.position.set(t.p[0], t.p[1] + 0.025, t.p[2] + 0.2); }
       m.castShadow = true; this.laid.add(m);
     }

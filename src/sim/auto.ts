@@ -97,6 +97,6 @@ export function setHook(g: Game, side: 'S' | 'N', u: number, row: number): void 
   const hk = st.parts[hs.key];
   while ((hk.gap0 ?? 5) + 3 * (hk.shims ?? 0) < 4) g.addShim(hs.key, 1);
   for (const i of [0, 3]) { const s = slots(h, st, 'screw').find((x) => x.key === `screw:${side}:${c}:${row}:${i}`)!; g.place(s); st.parts[s.key].tight = 1; }
-  st.hand = { cut: perfectCut(armLocal(h, side, real, c)), flipped: false, chalk: null, stress: 0 };
+  st.hand = { cut: perfectCut(armLocal(h, side, real, c)), chalk: null, stress: 0 };
   g.insertTile(side, c, row);
 }

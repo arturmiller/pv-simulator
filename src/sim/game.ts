@@ -1,5 +1,5 @@
 import { CARRY, ITEMS, SCAFFOLD } from './catalog';
-import { armLocal, colAt, groundY, hash, hasTile, roofOf, sgn, tileKey, toWorld } from './geometry';
+import { armLocal, colAt, fromWorld, groundY, hash, hasTile, roofOf, sgn, tileKey, toWorld } from './geometry';
 import { houseById } from './houses';
 import { emptyPlan, goodPlan, lines, stringOrder } from './plan';
 import { inspectScaffold } from './rules';
@@ -41,7 +41,7 @@ export function measurePoints(h: House): MeasurePoint[] {
   return out;
 }
 
-export const newTile = (): HandTile => ({ cut: '0'.repeat(NC * NR), flipped: false, chalk: null, stress: 0 });
+export const newTile = (): HandTile => ({ cut: '0'.repeat(NC * NR), chalk: null, stress: 0 });
 const ANCHOR: Item[] = ['hole', 'ring'];
 const ok = (msg?: string, sound?: string): Result => ({ ok: true, msg, sound });
 const no = (msg: string): Result => ({ ok: false, msg, sound: 'no' });
@@ -104,7 +104,6 @@ export class Game {
   blocker(s: Slot): string | undefined {
     if (s.err || s.item === 'sign') return s.err;
     if (s.item === 'shim') return this.count('shim') < 1 ? 'Keine Plättchen mehr dabei.' : undefined;
-    if (this.st.hand && s.item !== 'vent') return 'Du hast noch die Dachpfanne in der Hand. Leg sie erst mit G ab.';
     if (s.key in this.st.parts) return 'Hier sitzt schon ein Teil.';
     if (!ITEMS[s.item].tool && s.item !== 'hole' && this.count(s.item) < 1) return `${ITEMS[s.item].name}: nichts mehr dabei. Nachschub gibt es am ${this.st.wasReleased ? 'Materialaufzug oder am ' : ''}Lagerplatz (F).`;
     return undefined;
@@ -113,6 +112,7 @@ export class Game {
     const { st, h } = this, why = this.blocker(s);
     if (why) return no(why);
     this.snap();
+    if (st.hand) this.putAside(s);
     if (!ITEMS[s.item].tool && s.item !== 'hole') this.use(s.item);
     const p: Part = { ...s };
     delete p.err;
@@ -321,7 +321,6 @@ export class Game {
     const { st, h } = this, k = tileKey(side, c, r);
     if (!st.hand) return no('Du hast keine Pfanne in der Hand.');
     if (!hasTile(h, side, c, r) || !st.tiles[k]?.out) return no('Hier ist kein Platz frei.');
-    if (st.hand.flipped) return no('Dreh die Pfanne erst wieder um (R).');
     const n = this.notch(side, c, r, st.hand.cut);
     this.snap();
     const lifted = n.need && n.done < 0.9, leaky = n.over > 12;
@@ -330,7 +329,6 @@ export class Game {
     if (!Object.keys(st.tiles[k]).length) delete st.tiles[k];
     return this.done(ok(lifted ? 'Die Pfanne kippelt: Die Nase stößt noch an den Haken.' : n.need ? 'Die Pfanne liegt flach.' : undefined, 'tile'));
   }
-  flip(): Result { if (!this.st.hand) return no('Nimm erst eine Dachpfanne in die Hand.'); this.st.hand.flipped = !this.st.hand.flipped; return this.done(ok(undefined, 'tile')); }
   /** Bügellage des nächsten Hakens, dessen Pfanne noch fehlt */
   nextArm(u: number, v: number, side: Side): { c: number; r: number; arm: number } | null {
     const f = roofOf(this.h);
@@ -365,22 +363,30 @@ export class Game {
     for (let i = -14; i <= 14; i++) for (let j = -8; j <= 8; j++) { const a = u + i * 0.08, b = v + j * 0.08; if (Math.abs(a) < f.half - 0.2 && b > 0.2 && b < f.slope - 0.3 && free(a, b)) all.push([a, b]); }
     return all.sort((a, b) => Math.hypot(a[0] - u, a[1] - v) - Math.hypot(b[0] - u, b[1] - v))[0] ?? [u, v];
   }
+  private putDown(t: HandTile, p: V3, side: Side | null, u: number, v: number): void {
+    if (side) { [u, v] = this.spot(side, u, v); p = toWorld(this.h, side, u, v, 0.12); }
+    this.st.hand = null;
+    this.st.laid.push({ ...t, id: this.st.nextId++, side, u, v, p });
+  }
   layTile(p: V3, side: Side | null, u: number, v: number): Result {
     const t = this.st.hand;
     if (!t) return no('Du hast keine Pfanne in der Hand.');
     this.snap();
-    this.st.hand = null;
-    if (side) { [u, v] = this.spot(side, u, v); p = toWorld(this.h, side, u, v, 0.12); }
-    const slide = side !== null && t.flipped ? 0.01 : undefined;
-    this.st.laid.push({ ...t, id: this.st.nextId++, side, u, v, p, slide });
-    return this.done(ok(slide ? 'Umgedreht findet die Pfanne keinen Halt!' : 'Pfanne sicher abgelegt', 'tile'));
+    this.putDown(t, p, side, u, v);
+    return this.done(ok('Pfanne abgelegt', 'tile'));
+  }
+  /** Wer mit einer Pfanne in der Hand ein Teil setzt, legt sie dabei neben der Arbeitsstelle ab */
+  private putAside(s: Slot): void {
+    const { h } = this, side = s.side ?? 'S', w = fromWorld(h, side, s.p), x = s.p[0] + (s.side ? 0 : 0.7);
+    if (w.v > 0 && Math.abs(w.n) < 0.6) this.putDown(this.st.hand!, s.p, side, w.u, w.v);
+    else this.putDown(this.st.hand!, [x, groundY(h, x), s.p[2] + (s.side ? sgn(side) * 0.8 : 0)], null, 0, 0);
   }
   pickLaid(id: number): Result {
     if (this.st.hand) return no('Du hast schon eine Pfanne in der Hand.');
     const i = this.st.laid.findIndex((x) => x.id === id);
     if (i < 0) return no('Weg.');
     const t = this.st.laid.splice(i, 1)[0];
-    this.st.hand = { cut: t.cut, flipped: t.flipped, chalk: t.chalk, stress: t.stress };
+    this.st.hand = { cut: t.cut, chalk: t.chalk, stress: t.stress };
     return this.done(ok(undefined, 'tile'));
   }
   spareTile(): Result {

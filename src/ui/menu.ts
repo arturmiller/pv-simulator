@@ -20,7 +20,7 @@ const ROWS: [string, string][] = [
   [key('X'), 'nächstes nötiges Teil in die Hand nehmen'],
   [key('E'), 'Leiter, Dach, Zählerschrank'],
   [key('F'), 'Lagerplatz oder Materialaufzug öffnen'],
-  [`${key('R')} ${key('G')}`, 'Dachpfanne umdrehen, Dachpfanne ablegen'],
+  ['Klick mit Dachpfanne', 'auf die offene Stelle einsetzen, sonst ablegen. Mit der Flex dreht sie sich von selbst um'],
   [key('H'), 'Schutzausrüstung an- und ablegen'],
   [`${key('B')} ${key('P')}`, 'Bauplan öffnen, Planvorschau ein und aus'],
   [`${key('T')} ${key('Z')} ${key('N')}`, 'Gewerk wechseln, rückgängig, Abnahme'],

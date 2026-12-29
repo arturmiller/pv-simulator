@@ -66,8 +66,8 @@ export interface Part extends Slot {
 }
 
 export interface TileState { out?: boolean; cut?: string; lifted?: boolean; leaky?: boolean; vent?: boolean; mark?: boolean }
-export interface HandTile { cut: string; flipped: boolean; chalk: number | null; stress: number }
-export interface LaidTile extends HandTile { id: number; side: Side | null; u: number; v: number; p: V3; slide?: number }
+export interface HandTile { cut: string; chalk: number | null; stress: number }
+export interface LaidTile extends HandTile { id: number; side: Side | null; u: number; v: number; p: V3 }
 
 export type Wire = 'L1' | 'L2' | 'L3' | 'N' | 'PE';
 export interface Electric {

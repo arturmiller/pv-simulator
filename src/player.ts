@@ -122,6 +122,18 @@ export class Player {
     const down = this.pitch < -0.55, m = opts.filter((o) => o.up !== down);
     return m.find((o) => o.roof === undefined) && !m.find((o) => o.roof) ? m[0] : (m.find((o) => o.roof) ?? opts[0] ?? null);
   }
+  /** Platz vor den Füßen, an dem etwas liegen bleiben kann */
+  dropSpot(): V3 {
+    // Dorthin, wohin man schaut, höchstens 1,8 m weit und nur, solange der Boden eben und frei ist
+    const [x, y, z] = this.pos, far = this.pitch < -0.1 ? Math.min(1.8, 1.62 / Math.tan(-this.pitch)) : 1.8;
+    let spot: V3 = [x, y, z];
+    for (let k = 1; k <= 6; k++) {
+      const d = far * k / 6, a = x - Math.sin(this.yaw) * d, b = z - Math.cos(this.yaw) * d, g = this.floor(a, b, y);
+      if (this.blocked(a, b, y) || Math.abs(g - y) > 0.25) break;
+      spot = [a, g, b];
+    }
+    return spot;
+  }
   roofPoint(side: Side, u: number, v: number): V3 { const p = toWorld(this.h, side, u, v, 0.11); return p; }
   go(c: Climb): void { this.pos = [...c.to]; this.roof = !!c.roof; }
   eye(): V3 { return [this.pos[0], this.pos[1] + 1.62, this.pos[2]]; }

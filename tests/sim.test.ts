@@ -141,11 +141,11 @@ describe('Dachhaken', () => {
     for (const s of parts(st, 'screw').filter((x) => x.key.startsWith(`screw:${hk.key.slice(5)}:`))) expect(g.remove(s).ok).toBe(true);
     expect(g.remove(hk).ok).toBe(true);
     const slot = hookSlot(h, st, { side: side as Side, u: hk.p[0] + 0.03, v: 0, t: 1, p: hk.p, c: +c, r: +r })!;
-    // Die Pfanne ist noch in der Hand: Vorschau und Klick müssen dasselbe sagen
-    expect(slot.err).toBeUndefined(); expect(g.blocker(slot)).toContain('mit G ab'); expect(g.place(slot).msg).toBe(g.blocker(slot));
-    g.layTile([0, 0, 0], null, 0, 0);
-    st.belt.hook = 0; expect(g.blocker(slot)).toContain('nichts mehr dabei'); st.belt.hook = 1;
+    // Vorschau und Klick müssen dasselbe sagen
+    st.belt.hook = 0; expect(g.blocker(slot)).toContain('nichts mehr dabei'); expect(g.place(slot).msg).toBe(g.blocker(slot)); st.belt.hook = 1;
+    // Die Pfanne in der Hand stört nicht, sie landet beim Setzen neben der Stelle
     expect(g.blocker(slot)).toBeUndefined(); expect(g.place(slot).ok).toBe(true); expect(st.parts[hk.key].p).toEqual(hk.p);
+    expect(st.hand).toBeNull(); expect(st.laid).toHaveLength(1); expect(st.laid[0].side).toBe(side);
     g.pickLaid(st.laid[0].id); expect(g.insertTile(side as Side, +c, +r).msg).toBe('Die Pfanne liegt flach.');
   });
   it('legt eine Pfanne nie auf die offene Stelle', () => {
@@ -154,7 +154,7 @@ describe('Dachhaken', () => {
     const a = g.st.laid[0];
     expect(Math.abs(a.u - u) >= 0.31 || Math.abs(a.v - v) >= 0.38).toBe(true); expect(Math.hypot(a.u - u, a.v - v)).toBeLessThan(0.8);
     // Auch nicht auf eine schon abgelegte Pfanne
-    g.st.hand = { cut: '', flipped: false, chalk: null, stress: 0 }; g.layTile([0, 0, 0], 'S', a.u, a.v);
+    g.st.hand = { cut: '', chalk: null, stress: 0 }; g.layTile([0, 0, 0], 'S', a.u, a.v);
     const b = g.st.laid[1];
     expect(Math.abs(a.u - b.u) >= 0.31 || Math.abs(a.v - b.v) >= 0.41).toBe(true);
   });
@@ -164,13 +164,13 @@ describe('Dachhaken', () => {
     for (let i = 0; i < 40 && g.st.parts[last.key]; i++) { const d = g.dependents(last).filter((p) => !g.dependents(p).length)[0]; g.remove(d ?? last); }
     expect(g.st.parts[last.key]).toBeUndefined(); expect(g.st.belt.rail).toBe(4);
   });
-  it('braucht eine offene Stelle und freie Hände', () => {
+  it('braucht eine offene Stelle und legt die Pfanne aus der Hand daneben', () => {
     const { g, hit, c, x } = start();
     expect(hookSlot(h, g.st, hit)!.err).toBeTruthy();
     g.takeTile('S', c, x.row);
-    expect(g.place(hookSlot(h, g.st, hit)!).ok).toBe(false);
-    g.layTile([0, 0, 0], 'S', 0, 0);
     expect(g.place(hookSlot(h, g.st, hit)!).ok).toBe(true);
+    const l = g.st.laid[0], f = roofOf(h), u = -f.half + (c + 0.5) * f.cw, v = (x.row + 0.5) * f.cl;
+    expect(Math.abs(l.u - u) >= 0.31 || Math.abs(l.v - v) >= 0.38).toBe(true);
   });
   it('hebt eine nicht geflexte Pfanne an und legt eine geflexte flach', () => {
     const { g, hit, c, x } = start();
@@ -189,9 +189,10 @@ describe('Dachhaken', () => {
     for (const i of [0, 3]) { const s = slots(h, g.st, 'screw').find((y) => y.h === i)!; g.place(s); g.drive(g.st.parts[s.key], 2); }
     expect(inspectPv(h, g.st).some((i) => i.text.includes('Sparren'))).toBe(true);
   });
-  it('lässt umgedreht abgelegte Pfannen rutschen', () => {
-    const { g, c, x } = start(); g.takeTile('S', c, x.row); g.flip(); g.layTile([0, 0, 0], 'S', 0, 0);
-    expect(g.st.laid[0].slide).toBeGreaterThan(0);
+  it('nimmt Ablegen und Setzen mit einem Schritt zurück', () => {
+    const { g, c, x, hit } = start(); g.takeTile('S', c, x.row); g.creative = false; g.st.belt = { hook: 1 };
+    expect(g.place(hookSlot(h, g.st, hit)!).ok).toBe(true); g.undo();
+    expect(g.st.hand).not.toBeNull(); expect(g.st.laid).toEqual([]); expect(parts(g.st, 'hook')).toEqual([]); expect(g.st.belt.hook).toBe(1);
   });
   it('rechnet die Plättchen in die Bügelhöhe ein', () => {
     expect(hookGap({ gap0: -1, shims: 2 } as never)).toBe(5);

@@ -23,7 +23,7 @@ import { toolGeo } from './view/tools';
 import { World } from './view/world';
 
 type Target =
-  | { k: 'slot'; s: Slot } | { k: 'part'; p: Part } | { k: 'tile'; hit: RoofHit } | { k: 'open'; hit: RoofHit } | { k: 'lay'; hit: RoofHit | null; p: V3 }
+  | { k: 'slot'; s: Slot } | { k: 'part'; p: Part } | { k: 'tile'; hit: RoofHit } | { k: 'open'; hit: RoofHit } | { k: 'lay'; hit: RoofHit | null }
   | { k: 'laid'; t: LaidTile } | { k: 'measure'; m: MeasurePoint } | null;
 const NEXT: Partial<Record<Phase, Item[]>> = {
   geruest: ['pad', 'spindle', 'level', 'frame', 'ledger', 'diag', 'deck', 'hatch', 'post', 'bolt', 'guard', 'toe', 'holder', 'net', 'sign'],
@@ -185,14 +185,12 @@ export class App {
   look(dx: number, dy: number): void { const p = this.player!, s = 0.0021 * this.settings.sens; p.yaw -= dx * s; p.pitch = Math.max(-1.5, Math.min(1.45, p.pitch - dy * s)); }
   private key(k: string, code: string, shift: boolean): void {
     const g = this.game!;
-    if (this.flex?.active) { if (k === 'e' || code === 'Escape' || k === 'r') this.stopFlex(); return; }
+    if (this.flex?.active) { if (k === 'e' || code === 'Escape' || code.startsWith('Digit')) this.stopFlex(); if (!code.startsWith('Digit')) return; }
     if (code.startsWith('Digit')) { const n = (+code.slice(5) + 9) % 10, i = BELTS[this.gw][n]; if (i) this.setTool(i); return; }
     switch (k) {
       case 'e': this.use(); break;
       case 'f': this.depot(); break;
       case 'x': this.suggest(); break;
-      case 'r': this.say(g.flip()); break;
-      case 'g': this.layDown(); break;
       case 'h': g.st.ppe = !g.st.ppe; this.sfx.play('cloth'); this.hud.toast(g.st.ppe ? 'Schutzbrille, Gehörschutz und Staubmaske angelegt' : 'Schutzausrüstung abgelegt', g.st.ppe ? 'good' : ''); break;
       case 'b': this.planner(); break;
       case 'p': this.overlay = !this.overlay; this.dirty = true; this.hud.toast(this.overlay ? 'Planvorschau an' : 'Planvorschau aus'); break;
@@ -206,11 +204,11 @@ export class App {
     }
   }
   say(r: Result): void { this.sfx.play(r.sound); if (r.msg) this.hud.toast(r.msg, r.ok ? '' : 'bad'); }
-  setTool(i: Item): void { if (this.tool !== i) { this.tool = i; this.hold = null; this.vmKey = ''; if (i === 'rail') this.cut = STOCK; } }
+  setTool(i: Item): void { if (this.tool !== i) { if (this.game?.st.hand && (i === 'flex' || this.tool === 'flex')) this.sfx.play('tile'); this.tool = i; this.hold = null; this.vmKey = ''; if (i === 'rail') this.cut = STOCK; } }
   setGw(p: Phase): void { this.gw = p; if (!BELTS[p].includes(this.tool)) this.setTool(BELTS[p][0]); this.dirty = true; }
 
   private wheel(d: number, fast: boolean, adjustOnly = false): void {
-    const g = this.game!, t = this.target;
+    const g = this.game!, t = this.target; if (this.flex?.active) return;
     if (this.tool === 'level' && t?.k === 'part') { g.turnSpindle(t.p, d * (fast ? 0.05 : 0.01)); this.sfx.play('tick'); return; }
     if (this.tool === 'rail') { this.cut = Math.round(Math.max(0.4, Math.min(STOCK, this.cut + d * (fast ? 0.25 : 0.02))) * 100) / 100; this.dirty = true; return; }
     if (this.tool === 'cord' && t?.k === 'part') { const r = g.alignLine(t.p.line!, d); if (!r.ok) this.say(r); else this.sfx.play('tick'); return; }
@@ -231,9 +229,12 @@ export class App {
   }
   private nextHookTool(): Item {
     const g = this.game!, st = g.st, near = this.nearHook();
-    if (st.hand) return near ? 'flex' : 'hand';
-    if (near) { if (hookGap(near) < 4) return 'shim'; if (parts(st, 'screw').filter((s) => s.key.startsWith(`screw:${near.key.slice(5)}:`) && (s.tight ?? 0) >= 1).length < 2) return 'driver'; return 'hand'; }
-    return Object.entries(st.tiles).some(([k, t]) => t.out && !st.parts[`hook:${k}`]) ? 'hook' : 'hand';
+    if (!near) return Object.entries(st.tiles).some(([k, t]) => t.out && !st.parts[`hook:${k}`]) ? 'hook' : 'hand';
+    if (hookGap(near) < 4 && !parts(st, 'screw').some((s) => s.key.startsWith(`screw:${near.key.slice(5)}:`) && (s.tight ?? 0) >= 1)) return 'shim';
+    if (parts(st, 'screw').filter((s) => s.key.startsWith(`screw:${near.key.slice(5)}:`) && (s.tight ?? 0) >= 1).length < 2) return 'driver';
+    const p = this.player!.pos, k = hookPos(near), at = (x: LaidTile): V3 => (x.side ? toWorld(g.h, x.side, x.u, x.v, 0.15) : x.p);
+    const tile = st.hand ?? st.laid.filter((x) => dist(at(x), p) < 4).sort((a, b) => dist(at(a), p) - dist(at(b), p))[0];
+    return !tile ? 'tile' : g.notch(k.side, k.c, k.r, tile.cut).done >= 0.9 ? 'hand' : 'flex';
   }
   /** Der nächstgelegene Haken, dessen Pfanne noch fehlt */
   private nearHook(): Part | null {
@@ -258,11 +259,9 @@ export class App {
     if (c.block) { this.hud.toast(c.block, 'bad'); this.sfx.play('no'); return; }
     this.player!.go(c); this.sfx.play('clank');
   }
-  private layDown(): void {
-    const g = this.game!; if (!g.st.hand) { this.hud.toast('Du hast keine Pfanne in der Hand.', 'bad'); return; }
-    const [o, d] = this.ray(), hit = this.player!.roof ? roofHit(g.h, o, d, REACH, 0.12) : null, p = this.player!.pos;
+  private layDown(hit: RoofHit | null): void {
     if (this.player!.roof && !hit) { this.hud.toast('Schau auf die Dachfläche, um die Pfanne abzulegen.', 'bad'); return; }
-    this.say(hit ? g.layTile(hit.p, hit.side, hit.u, hit.v) : g.layTile([p[0] - Math.sin(this.player!.yaw) * 0.6, p[1], p[2] - Math.cos(this.player!.yaw) * 0.6], null, 0, 0));
+    this.say(hit ? this.game!.layTile(hit.p, hit.side, hit.u, hit.v) : this.game!.layTile(this.player!.dropSpot(), null, 0, 0));
   }
 
   // --- Zielen ---
@@ -272,17 +271,19 @@ export class App {
     const g = this.game!, st = g.st, [o, d] = this.ray(), i = this.tool, S = (s: Slot | null): Target => (s ? { k: 'slot', s } : null), P = (p: Part | null): Target => (p ? { k: 'part', p } : null);
     let t: Target = null;
     const hit = roofHit(g.h, o, d, REACH);
+    const laid = (): Target => { const l = st.laid.map((x): Slot => { const p = x.side ? toWorld(g.h, x.side, x.u, x.v, 0.15) : x.p; return { key: String(x.id), item: 'tile', p, q: [0, 0, 0, 1], a: p, b: p, r: 0.24 }; }), a = pick(l, o, d); return a ? { k: 'laid', t: st.laid.find((x) => String(x.id) === a.key)! } : null; };
     switch (i) {
       case 'tape': { const m = measurePoints(g.h).filter((x) => !st.measured.includes(x.key)).map((x) => ({ ...x, a: x.p, b: x.p, r: 0.6, item: 'tape' as Item, q: [0, 0, 0, 1] as Slot['q'] })); const p = pick(m as unknown as Slot[], o, d, 60); t = p ? { k: 'measure', m: p as unknown as MeasurePoint } : null; break; }
       case 'hand': {
-        const l = st.laid.filter((x) => !x.slide).map((x) => { const p = x.side ? toWorld(g.h, x.side, x.u, x.v, 0.15) : x.p; return { x, s: { key: String(x.id), item: 'tile', p, q: [0, 0, 0, 1], a: p, b: p, r: 0.24 } as Slot }; });
         const open = hit && st.tiles[tileKey(hit.side, hit.c, hit.r)]?.out;
-        if (this.gw === 'abbau') { t = P(pick(Object.values(st.parts).filter((p) => SCAFFOLD.includes(p.item) && p.item !== 'sign'), o, d)); break; }
-        if (st.hand) t = hit && open ? { k: 'open', hit } : { k: 'lay', hit: this.player!.roof ? hit : null, p: this.player!.pos };
-        else { const a = pick(l.map((x) => x.s), o, d); if (a) t = { k: 'laid', t: l.find((x) => x.s === a)!.x }; else if (hit && !open) t = { k: 'tile', hit }; }
+        if (this.gw === 'abbau' && !st.hand) { t = P(pick(Object.values(st.parts).filter((p) => SCAFFOLD.includes(p.item) && p.item !== 'sign'), o, d)); break; }
+        if (st.hand) t = hit && open ? { k: 'open', hit } : null;
+        else t = laid() ?? (hit && !open ? { k: 'tile', hit } : null);
         break;
       }
-      case 'chalk': case 'flex': case 'tile': t = null; if (i === 'chalk' && !st.hand && hit) t = { k: 'tile', hit }; break;
+      case 'flex': t = st.hand ? null : laid(); break;
+      case 'chalk': t = hit && !st.hand ? { k: 'tile', hit } : null; break;
+      case 'tile': break;
       case 'level': t = P(pick(parts(st, 'spindle'), o, d, REACH, 1.3)); break;
       case 'hammer': t = S(pick(this.slotsOf('hole'), o, d)); break;
       case 'driver': {
@@ -297,6 +298,8 @@ export class App {
       case 'vent': t = hit ? S(ventSlot(g.h, st, hit)) : null; break;
       default: t = S(pick(this.slotsOf(i), o, d));
     }
+    // Mit einer Pfanne in der Hand legt ein Klick sie ab, wenn es hier sonst nichts zu tun gibt
+    if (st.hand && i !== 'flex' && (!t || (t.k === 'slot' && t.s.err))) t = { k: 'lay', hit };
     this.target = t; this.label();
     // Vorschau
     let gh: Slot | null = null;
@@ -321,6 +324,7 @@ export class App {
       if (t.s.item === 'hook' && !err) { const off = this.offRafter(t.s); if (off) s = ''; h = `Dachhaken<small>${off ?? 'mittig auf dem Sparren'}</small>`; }
       if (t.s.item === 'sign' && !err) h = 'Kontrollgang machen und freigeben';
       if (['plug', 'hole', 'bracket', 'mc4', 'screw', 'tbolt'].includes(t.s.item) && !err) h += '<small>gedrückt halten</small>';
+      if (st.hand && !err && !['shim', 'sign'].includes(t.s.item)) h += '<small>Die Pfanne legst du dabei daneben ab</small>';
     } else if (t?.k === 'part') {
       s = 'hit'; const p = t.p; h = ITEMS[p.item].name;
       if (this.tool === 'meter') { const i = p.h!, v = voltageAt(st, p.side!, i); h = `${de(v, 1)} V<small>vom Stringanfang bis Modul ${i + 2}${v === 0 ? '. Weiter vorne im String ist eine Verbindung offen' : ''}</small>`; }
@@ -328,11 +332,11 @@ export class App {
       if (p.item === 'screw') h += '<small>gedrückt halten bis zum Anschlag</small>';
       if (this.gw === 'abbau' && this.tool === 'hand') h += '<small>Klick: abbauen</small>';
     } else if (t?.k === 'tile') { s = 'hit'; h = this.tool === 'chalk' ? 'Pfanne markieren' : 'Dachpfanne herausnehmen'; if (this.tool === 'hand' && this.overlay && st.plan.sides[t.hit.side]) { const pl = this.plannedAt(t.hit); if (pl) h += '<small>geplanter Haken</small>'; } }
-    else if (t?.k === 'open') { s = 'hit'; const n = g.notch(t.hit.side, t.hit.c, t.hit.r, st.hand!.cut); h = `Pfanne einsetzen<small>${st.hand!.flipped ? 'Erst mit R zurückdrehen' : n.need ? (n.done < 0.9 ? `Nase stößt an den Haken, Ausschnitt ${Math.round(n.done * 100)} %` : 'Ausschnitt passt') : ''}</small>`; if (st.hand!.flipped) s = 'err'; }
-    else if (t?.k === 'lay') { s = ''; h = `Pfanne in der Hand<small>${key('R')} umdrehen, ${key('G')} ablegen</small>`; }
-    else if (t?.k === 'laid') { s = 'hit'; h = 'Pfanne aufnehmen'; }
+    else if (t?.k === 'open') { s = 'hit'; const n = g.notch(t.hit.side, t.hit.c, t.hit.r, st.hand!.cut); h = `Pfanne einsetzen<small>${n.need ? (n.done < 0.9 ? `Nase stößt an den Haken, Ausschnitt ${Math.round(n.done * 100)} %` : 'Ausschnitt passt') : ''}</small>`; }
+    else if (t?.k === 'lay') { s = ''; h = this.player!.roof && !t.hit ? 'Schau auf die Dachfläche, um die Pfanne abzulegen.' : 'Klick: Pfanne hier ablegen'; }
+    else if (t?.k === 'laid') { s = 'hit'; h = this.tool === 'flex' ? 'Pfanne aufnehmen und Nase ausschleifen' : 'Pfanne aufnehmen'; }
     else if (t?.k === 'measure') { s = 'hit'; h = `${t.m.label} messen`; }
-    else if (this.tool === 'flex' || this.tool === 'chalk') { if (!st.hand) h = 'Nimm erst eine Dachpfanne in die Hand.'; else if (!st.hand.flipped) h = `Pfanne mit ${key('R')} umdrehen`; else { s = 'hit'; h = this.tool === 'flex' ? 'Klick: Nase ausschleifen' : 'Klick: Schnittlinie anzeichnen'; } }
+    else if (this.tool === 'flex') { if (st.hand) { s = 'hit'; h = 'Klick: Nase ausschleifen'; } else h = st.laid.length ? 'Ziel auf eine abgelegte Dachpfanne.' : 'Nimm erst eine Dachpfanne heraus.'; }
     else if (this.tool === 'tile') h = 'Klick: Ersatzpfanne in die Hand nehmen';
     const c = this.player!.climbs(st), dep = this.depotAt(), extra: string[] = [];
     if (c) extra.push(`${key('E')} ${c.label}`); else if (this.nearCabinet()) extra.push(`${key('E')} Zählerschrank und Wechselrichter`);
@@ -344,11 +348,11 @@ export class App {
   // --- Handeln ---
   private primaryDown(): void {
     const g = this.game!, st = g.st, t = this.target; this.aim(); this.kick = 1;
+    if (this.target?.k === 'lay') { this.layDown(this.target.hit); return; }
     if (this.tool === 'flex') { this.startFlex(); return; }
     if (this.tool === 'tile') { this.say(g.spareTile()); return; }
     if (this.tool === 'chalk') {
-      if (st.hand) { if (!st.hand.flipped) { this.hud.toast('Dreh die Pfanne erst um (R).', 'bad'); return; } const n = this.nearHook(); if (!n) { this.hud.toast('Hier ist kein Haken offen, an dem du Maß nehmen kannst.', 'bad'); return; } const k = hookPos(n), a = g.nextArm(n.p[0], k.r * roofOf(g.h).cl, k.side); st.hand.chalk = a?.arm ?? null; g.onChange(); this.sfx.play('tick'); this.hud.toast('Ausschnitt angezeichnet: Hakenbreite plus Luft', 'good'); }
-      else if (t?.k === 'tile') { const k = tileKey(t.hit.side, t.hit.c, t.hit.r); st.tiles[k] = { ...st.tiles[k], mark: !st.tiles[k]?.mark }; g.onChange(); this.sfx.play('tick'); }
+      if (t?.k === 'tile') { const k = tileKey(t.hit.side, t.hit.c, t.hit.r); st.tiles[k] = { ...st.tiles[k], mark: !st.tiles[k]?.mark }; g.onChange(); this.sfx.play('tick'); }
       return;
     }
     if (!t) { this.sfx.play('no'); return; }
@@ -356,7 +360,6 @@ export class App {
     else if (t.k === 'tile') this.say(g.takeTile(t.hit.side, t.hit.c, t.hit.r));
     else if (t.k === 'laid') this.say(g.pickLaid(t.t.id));
     else if (t.k === 'open') this.say(g.insertTile(t.hit.side, t.hit.c, t.hit.r));
-    else if (t.k === 'lay') this.hud.toast('Ziel auf eine offene Stelle oder leg die Pfanne mit G ab.');
     else if (t.k === 'part') { if (this.gw === 'abbau' && this.tool === 'hand') this.say(g.remove(t.p)); else if (this.tool === 'driver' || this.tool === 'wrench') this.hold = { t: 0, p: t.p }; }
     else if (t.k === 'slot') {
       const s = t.s;
@@ -408,9 +411,10 @@ export class App {
   private markIssues(ps: V3[]): void { this.issueMarks.clear(); for (const p of ps) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), new THREE.MeshBasicMaterial({ color: '#ff4a36', transparent: true, opacity: 0.8, depthTest: false })); m.position.set(...p); m.renderOrder = 8; this.issueMarks.add(m); } }
 
   private startFlex(): void {
-    const g = this.game!, h = g.st.hand;
-    if (!h) { this.hud.toast('Nimm erst eine Dachpfanne in die Hand.', 'bad'); return; }
-    if (!h.flipped) { this.hud.toast('Dreh die Pfanne erst um (R). Die Nase sitzt auf der Unterseite.', 'bad'); return; }
+    const g = this.game!, t = this.target;
+    if (!g.st.hand && t?.k === 'laid') this.say(g.pickLaid(t.t.id));
+    const h = g.st.hand; this.flexDone = false;
+    if (!h) { this.hud.toast(g.st.laid.length ? 'Ziel auf eine abgelegte Dachpfanne.' : 'Nimm erst mit den Händen (1) eine Dachpfanne heraus.', 'bad'); return; }
     const n = this.nearHook(); this.flexArm = null;
     if (n) { const k = hookPos(n); this.flexArm = g.nextArm(n.p[0], k.r * roofOf(g.h).cl, k.side)?.arm ?? null; }
     if (!g.st.ppe) { g.st.stats.noPpe++; this.hud.toast('Du flext ohne Schutzausrüstung! (H legt sie an)', 'bad'); }
@@ -419,11 +423,17 @@ export class App {
   }
   private flexHint(i: FlexInfo): string {
     if (this.flexArm === null) return `Hier ist kein Haken, an dem du Maß nehmen kannst. Beende mit ${key('E')} und stell dich an einen gesetzten Haken, dann ist der Bereich gelb markiert.`;
-    if (i.done >= 0.9) return `Fertig. ${key('E')} oder Rechtsklick beendet.`;
+    if (i.done >= 0.9) return `Fertig. ${key('E')} oder Rechtsklick legt die Flex weg.`;
     if (i.off) return `${i.cutting ? '<b style="color:var(--bad)">Nicht hier schleifen.</b> ' : ''}Weiter nach ${i.off > 0 ? 'rechts' : 'links'} zum gelben Bereich.`;
     return 'Das Gelbe muss weg. Taste halten und langsam darüberziehen.';
   }
-  private stopFlex(): void { if (!this.flex?.active) return; this.flex.stop(); this.sfx.loop('flex', false); this.sfx.loop('grind', false); this.dirty = true; }
+  private flexDone = false;
+  private stopFlex(): void {
+    if (!this.flex?.active) return;
+    this.flex.stop(); this.sfx.loop('flex', false); this.sfx.loop('grind', false); this.dirty = true;
+    // Ausschnitt fertig: Flex weglegen, dabei dreht sich die Pfanne zurück und lässt sich gleich einsetzen
+    if (this.flexDone) this.setTool('hand');
+  }
 
   // --- Darstellung ---
   private refresh(): void {
@@ -435,6 +445,8 @@ export class App {
     const g = this.game!, st = g.st; this.ov.clear(); this.ov.visible = this.overlay && !this.menuEl; if (!st.plan.done) return;
     const pts: number[] = [], hp: number[] = [], L = (a: V3, b: V3, t = pts) => t.push(...a, ...b);
     const mk: number[] = []; for (const [k, t] of Object.entries(st.tiles)) if (t.mark && !t.out) { const [s, c, r] = k.split(':'), f = roofOf(g.h), u = -f.half + (+c + 0.5) * f.cw, v = (+r + 0.5) * f.cl; for (const e of [-1, 1]) L(toWorld(g.h, s as Side, u - 0.07, v - 0.07 * e, 0.12), toWorld(g.h, s as Side, u + 0.07, v + 0.07 * e, 0.12), mk); }
+    // Abgelegte Pfannen umranden, sonst gehen sie auf dem Dach unter
+    for (const t of st.laid) if (t.side) { const c = [[-0.16, -0.18], [0.16, -0.18], [0.16, 0.24], [-0.16, 0.24]].map(([a, b]) => toWorld(g.h, t.side!, t.u + a, t.v + b, 0.24)); c.forEach((x, i) => L(x, c[(i + 1) % 4], mk)); }
     for (const side of g.h.sides) {
       const sp = st.plan.sides[side]; if (!sp) continue; const W = (u: number, v: number, n = 0.13) => toWorld(g.h, side, u, v, n);
       if (this.gw !== 'elektrik' && this.gw !== 'abbau' && this.gw !== 'abnahme') for (const c of cells(sp)) { if (st.parts[`module:${side}:${c.r}.${c.c}`]) continue; L(W(c.u0, c.v0), W(c.u1, c.v0)); L(W(c.u1, c.v0), W(c.u1, c.v1)); L(W(c.u1, c.v1), W(c.u0, c.v1)); L(W(c.u0, c.v1), W(c.u0, c.v0)); }
@@ -463,7 +475,7 @@ export class App {
     const st = this.game!.st, k = st.hand ? 'tile' : this.tool;
     if (this.vmKey !== k) {
       this.vmKey = k; for (const c of [...this.vm.children]) this.vm.remove(c); this.held = null;
-      if (st.hand) { const m = this.world!.tileMat.clone(); m.color.set(this.game!.h.tile); this.held = new THREE.Mesh(this.world!.heldTileGeo(), m); const gr = new THREE.Group(); this.held.position.set(0, -0.2, 0); gr.add(this.held); this.vm.add(gr); this.flipA = st.hand.flipped ? Math.PI : 0; }
+      if (st.hand) { const m = this.world!.tileMat.clone(); m.color.set(this.game!.h.tile); this.held = new THREE.Mesh(this.world!.heldTileGeo(), m); const gr = new THREE.Group(); this.held.position.set(0, -0.2, 0); gr.add(this.held); this.vm.add(gr); this.flipA = this.tool === 'flex' ? Math.PI : 0; }
       else {
         const t = toolGeo(this.tool); let mesh: THREE.Mesh;
         if (t) { mesh = new THREE.Mesh(t.build(), vmMat); mesh.rotation.set(0.12, 0.16, 0); if (this.tool === 'meter' || this.tool === 'level' || this.tool === 'sign' || this.tool === 'crimp') mesh.rotation.set(0.1, 0.25, 0); }
@@ -471,7 +483,7 @@ export class App {
         this.vm.add(mesh);
       }
     }
-    if (this.held && st.hand) { const t = st.hand.flipped ? Math.PI : 0; this.flipA += (t - this.flipA) * Math.min(1, dt * 9); const gr = this.held.parent!; gr.position.set(-0.17, 0.05, -0.12); gr.rotation.set(-0.65, this.flipA + 0.12, 0); }
+    if (this.held && st.hand) { const t = this.tool === 'flex' ? Math.PI : 0; this.flipA += (t - this.flipA) * Math.min(1, dt * 9); const gr = this.held.parent!; gr.position.set(-0.17, 0.05, -0.12); gr.rotation.set(-0.65, this.flipA + 0.12, 0); }
     this.kick = Math.max(0, this.kick - dt * 5); const w = this.hold ? 0.002 : 0;
     this.vm.position.set(0.2 + Math.sin(this.bob) * 0.006 + (Math.random() - 0.5) * w, -0.19 + Math.abs(Math.cos(this.bob)) * 0.006 + (Math.random() - 0.5) * w, -0.42 - Math.sin(this.kick * Math.PI) * 0.05);
   }
@@ -489,10 +501,14 @@ export class App {
       }
       case 'haken': {
         if (!this.player!.roof) return st.released ? 'Steig über den Durchstieg aufs Gerüst und mit E aufs Dach.' : 'Das Gerüst braucht eine gültige Freigabe.';
-        const n = this.nearHook();
-        if (st.hand) { if (!n) return `Leg die Pfanne mit ${key('G')} ab und setz den Haken.`; const k = hookPos(n), c = g.notch(k.side, k.c, k.r, st.hand.cut); if (c.done >= 0.9) return st.hand.flipped ? `Ausschnitt fertig. Mit ${key('R')} zurückdrehen.` : 'Hände wählen und die Pfanne einsetzen.'; return st.hand.flipped ? 'Mit der Flex die Nase ausschleifen. Der Bereich, der weg muss, ist dort gelb markiert.' : `Pfanne mit ${key('R')} umdrehen.`; }
-        if (n) { const t = this.nextHookTool(); return t === 'shim' ? 'Zu wenig Luft: Haken mit Plättchen unterfüttern.' : t === 'driver' ? 'Zwei Schrauben setzen, eine oben und eine unten.' : 'Die Pfanne wieder aufnehmen und die Nase anpassen.'; }
-        return Object.values(st.tiles).some((t) => t.out) ? 'Haken in die offene Stelle auf den Sparren setzen.' : 'Nimm an einem grünen Kreuz die Dachpfanne heraus.';
+        const n = this.nearHook(), t = this.nextHookTool();
+        if (t === 'hook') return st.hand ? 'Haken wählen und in die offene Stelle setzen. Die Pfanne legst du dabei daneben ab.' : 'Haken in die offene Stelle auf den Sparren setzen.';
+        if (t === 'shim') return 'Zu wenig Luft: Haken mit Plättchen unterfüttern.';
+        if (t === 'driver') return 'Zwei Schrauben setzen, eine oben und eine unten.';
+        if (t === 'tile') return 'Hier liegt keine Pfanne mehr bereit. Nimm eine Ersatzpfanne.';
+        if (t === 'flex') return !st.hand ? 'Flex wählen und auf die abgelegte Pfanne klicken.' : this.tool === 'flex' ? 'Klick, um die Nase auszuschleifen. Der Bereich, der weg muss, ist gelb markiert.' : 'Flex wählen. Die Pfanne dreht sich dabei von selbst um.';
+        if (n) return st.hand ? 'Auf die offene Stelle klicken, um die Pfanne einzusetzen.' : 'Die ausgeschliffene Pfanne aufnehmen und einsetzen.';
+        return st.hand ? 'Klick legt die Pfanne ab.' : 'Nimm an einem grünen Kreuz die Dachpfanne heraus.';
       }
       case 'schienen': return 'Schienen von unten nach oben auf die Haken legen, ausrichten, dann festziehen.';
       case 'module': return 'Module einzeln vom Materialaufzug holen, verbinden und klemmen.';
@@ -523,14 +539,13 @@ export class App {
       if (this.free && !this.flex!.active) { const e = (x: number) => (Math.abs(x) > 0.72 ? Math.sign(x) * (Math.abs(x) - 0.72) * 3.6 : 0); this.look(e(this.edgeX) * 640 * dt, e(this.edgeY) * 420 * dt); }
       const K = this.keys, dx = +K.has('KeyD') - +K.has('KeyA'), dz = +K.has('KeyS') - +K.has('KeyW');
       if (!this.flex!.active) { p.move(g.st, dx, dz, dt, K.has('ShiftLeft')); if (dx || dz) this.bob += dt * 8; }
-      for (const t of g.st.laid) if (t.slide) { t.slide += dt; t.v -= dt * t.slide * 5; if (t.v < 0) { g.st.laid = g.st.laid.filter((x) => x !== t); g.st.stats.broken++; this.sfx.play('crack'); this.hud.toast('Die Pfanne ist abgerutscht und zerbrochen.', 'bad'); } w.syncLaid(g.st); }
       this.saveT += dt; if (this.saveT > 12) { this.saveT = 0; this.save(); }
     }
     const e = p.eye(); this.cam.position.set(...e); this.cam.rotation.set(p.pitch, p.yaw, 0);
     this.cam.updateMatrixWorld();
     if (this.dirty) this.refresh();
     if (this.flex!.active) {
-      const i = this.flex!.update(g, dt, this.down && this.playing()); this.sfx.loop('grind', i.cutting);
+      const i = this.flex!.update(g, dt, this.down && this.playing()); this.sfx.loop('grind', i.cutting); this.flexDone = i.done >= 0.9;
       this.hud.crossVisible(false); this.vm.visible = false; this.pr!.setGhost(null);
       this.hud.aimAt('', ''); this.hud.showGauge(`<div class="two"><div>Ausschnitt ${this.flexArm === null ? '' : `${Math.round(i.done * 100)} %`}<div class="bar"><div class="fill" style="width:${i.done * 100}%;background:var(--ok)"></div></div></div><div>Belastung der Pfanne<div class="bar"><div class="fill" style="width:${i.stress * 100}%;background:${i.stress > 0.6 ? 'var(--bad)' : 'var(--sun)'}"></div></div></div></div><small>${this.flexHint(i)}</small>`);
       if (i.broken) { this.stopFlex(); this.say(g.breakTile('Die Pfanne ist gebrochen. Ersatz gibt es am Lagerplatz oder Aufzug.')); }
