@@ -17,7 +17,7 @@ import { btn, de, el, key } from './ui/dom';
 import { depotPanel, electricPanel, finishPanel, reportPanel } from './ui/panels';
 import { extendLabel, openPlanner } from './ui/planner';
 import { Sfx } from './view/audio';
-import { FlexView } from './view/flexview';
+import { FlexView, type FlexInfo } from './view/flexview';
 import { PartRenderer, itemGeo, shapeOf } from './view/partmesh';
 import { toolGeo } from './view/tools';
 import { World } from './view/world';
@@ -409,7 +409,14 @@ export class App {
     const n = this.nearHook(); this.flexArm = null;
     if (n) { const k = hookPos(n); this.flexArm = g.nextArm(n.p[0], k.r * roofOf(g.h).cl, k.side)?.arm ?? null; }
     if (!g.st.ppe) { g.st.stats.noPpe++; this.hud.toast('Du flext ohne Schutzausrüstung! (H legt sie an)', 'bad'); }
-    this.flex!.start(g); this.sfx.loop('flex', true); this.down = false;
+    if (this.flexArm !== null) h.chalk = this.flexArm;
+    this.flex!.start(g, this.flexArm); this.sfx.loop('flex', true); this.down = false;
+  }
+  private flexHint(i: FlexInfo): string {
+    if (this.flexArm === null) return `Hier ist kein Haken, an dem du Maß nehmen kannst. Beende mit ${key('E')} und stell dich an einen gesetzten Haken, dann ist der Bereich gelb markiert.`;
+    if (i.done >= 0.9) return `Fertig. ${key('E')} oder Rechtsklick beendet.`;
+    if (i.off) return `${i.cutting ? '<b style="color:var(--bad)">Nicht hier schleifen.</b> ' : ''}Weiter nach ${i.off > 0 ? 'rechts' : 'links'} zum gelben Bereich.`;
+    return 'Das Gelbe muss weg. Taste halten und langsam darüberziehen.';
   }
   private stopFlex(): void { if (!this.flex?.active) return; this.flex.stop(); this.sfx.loop('flex', false); this.sfx.loop('grind', false); this.dirty = true; }
 
@@ -478,7 +485,7 @@ export class App {
       case 'haken': {
         if (!this.player!.roof) return st.released ? 'Steig über den Durchstieg aufs Gerüst und mit E aufs Dach.' : 'Das Gerüst braucht eine gültige Freigabe.';
         const n = this.nearHook();
-        if (st.hand) { if (!n) return `Leg die Pfanne mit ${key('G')} ab und setz den Haken.`; const k = hookPos(n), c = g.notch(k.side, k.c, k.r, st.hand.cut); if (c.done >= 0.9) return st.hand.flipped ? `Ausschnitt fertig. Mit ${key('R')} zurückdrehen.` : 'Hände wählen und die Pfanne einsetzen.'; return st.hand.flipped ? 'Mit der Kreide anzeichnen, dann mit der Flex die Nase ausschleifen.' : `Pfanne mit ${key('R')} umdrehen.`; }
+        if (st.hand) { if (!n) return `Leg die Pfanne mit ${key('G')} ab und setz den Haken.`; const k = hookPos(n), c = g.notch(k.side, k.c, k.r, st.hand.cut); if (c.done >= 0.9) return st.hand.flipped ? `Ausschnitt fertig. Mit ${key('R')} zurückdrehen.` : 'Hände wählen und die Pfanne einsetzen.'; return st.hand.flipped ? 'Mit der Flex die Nase ausschleifen. Der Bereich, der weg muss, ist dort gelb markiert.' : `Pfanne mit ${key('R')} umdrehen.`; }
         if (n) { const t = this.nextHookTool(); return t === 'shim' ? 'Zu wenig Luft: Haken mit Plättchen unterfüttern.' : t === 'driver' ? 'Zwei Schrauben setzen, eine oben und eine unten.' : 'Die Pfanne wieder aufnehmen und die Nase anpassen.'; }
         return Object.values(st.tiles).some((t) => t.out) ? 'Haken in die offene Stelle auf den Sparren setzen.' : 'Nimm an einem grünen Kreuz die Dachpfanne heraus.';
       }
@@ -518,9 +525,9 @@ export class App {
     this.cam.updateMatrixWorld();
     if (this.dirty) this.refresh();
     if (this.flex!.active) {
-      const i = this.flex!.update(g, dt, this.down && this.playing(), this.flexArm); this.sfx.loop('grind', i.cutting);
+      const i = this.flex!.update(g, dt, this.down && this.playing()); this.sfx.loop('grind', i.cutting);
       this.hud.crossVisible(false); this.vm.visible = false; this.pr!.setGhost(null);
-      this.hud.aimAt('', ''); this.hud.showGauge(`<div class="two"><div>Ausschnitt ${this.flexArm === null ? '' : `${Math.round(i.done * 100)} %`}<div class="bar"><div class="fill" style="width:${i.done * 100}%;background:var(--ok)"></div></div></div><div>Belastung der Pfanne<div class="bar"><div class="fill" style="width:${i.stress * 100}%;background:${i.stress > 0.6 ? 'var(--bad)' : 'var(--sun)'}"></div></div></div></div><small>${i.done >= 0.9 ? `Fertig. ${key('E')} oder Rechtsklick beendet.` : 'Taste halten und langsam über die Nase ziehen. Nur zwischen den Kreidelinien.'}</small>`);
+      this.hud.aimAt('', ''); this.hud.showGauge(`<div class="two"><div>Ausschnitt ${this.flexArm === null ? '' : `${Math.round(i.done * 100)} %`}<div class="bar"><div class="fill" style="width:${i.done * 100}%;background:var(--ok)"></div></div></div><div>Belastung der Pfanne<div class="bar"><div class="fill" style="width:${i.stress * 100}%;background:${i.stress > 0.6 ? 'var(--bad)' : 'var(--sun)'}"></div></div></div></div><small>${this.flexHint(i)}</small>`);
       if (i.broken) { this.stopFlex(); this.say(g.breakTile('Die Pfanne ist gebrochen. Ersatz gibt es am Lagerplatz oder Aufzug.')); }
     } else {
       this.hud.crossVisible(true); this.vm.visible = true;
