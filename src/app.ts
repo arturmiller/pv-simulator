@@ -3,7 +3,7 @@ import { BELTS, ITEMS, PHASES, SCAFFOLD, USES } from './sim/catalog';
 import { autobuild } from './sim/auto';
 import { voltageAt } from './sim/electric';
 import { Game, hookGap, measurePoints, newState, spindleOk, torqueRange, type MeasurePoint } from './sim/game';
-import { dist, groundY, rafters, roofOf, tileKey, toWorld } from './sim/geometry';
+import { colAt, dist, groundY, rafters, roofOf, tileKey, toWorld } from './sim/geometry';
 import { cells, hookFits, lines, STOCK } from './sim/plan';
 import { planFaults, scaffoldFaults } from './sim/scaffold';
 import { phaseOf, report, screwInRafter, tasks } from './sim/rules';
@@ -300,22 +300,27 @@ export class App {
     this.target = t; this.label();
     // Vorschau
     let gh: Slot | null = null;
-    if (t?.k === 'slot' && !['screw', 'hole', 'shim', 'mc4', 'plug'].includes(t.s.item)) gh = t.s;
-    if (t?.k === 'slot' && ['mc4', 'plug'].includes(t.s.item)) gh = t.s;
+    if (t?.k === 'slot' && !['screw', 'hole', 'shim'].includes(t.s.item)) gh = { ...t.s, err: g.blocker(t.s) };
     if (t?.k === 'part' && this.gw === 'abbau' && this.tool === 'hand') gh = { ...t.p, err: 'x' };
-    this.pr!.setGhost(gh);
+    this.pr!.setGhost(gh, !!gh && gh.item === 'hook' && !gh.err && !!this.offRafter(gh));
+  }
+  /** Sagt, wohin der Haken müsste, wenn er nicht mittig auf dem Sparren sitzt */
+  private offRafter(s: Slot): string | null {
+    const h = this.game!.h, d = rafters(h, s.side!).map((r) => r - s.p[0]).reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a));
+    if (Math.abs(d) < 0.009) return null;
+    const next = colAt(h, s.p[0] + d) !== colAt(h, s.p[0]);
+    return `Nicht mittig: Der Sparren liegt ${Math.max(1, Math.round(Math.abs(d) * 100))} cm weiter ${(d > 0) === (s.side === 'S') ? 'rechts' : 'links'}${next ? ', unter der Pfanne daneben' : ''}`;
   }
   private label(): void {
     const g = this.game!, st = g.st, t = this.target; let s: '' | 'hit' | 'err' = '', h = '';
-    const use = USES[this.tool];
     if (t?.k === 'slot') {
-      s = t.s.err ? 'err' : 'hit'; h = t.s.err ? `<span class="err">${t.s.err}</span>` : ITEMS[t.s.item].name;
-      if (t.s.item === 'rail') { const ln = planLines(g.h, st).find((x) => x.id === t.s.line)!, from = t.s.p[0] - t.s.len! / 2, end = from + t.s.len!, hk = hooksUnder(st, t.s.side!, ln.row, end - 0.08, end + 0.08).length; h = `${t.s.err ? h : `Schiene, Länge ${de(t.s.len!)} m`}<small>${key('↑')} ${key('↓')} oder Mausrad: ablängen. Bis Strangende fehlen ${de(ln.u1 - from)} m.${hk && end < ln.u1 - 0.03 ? ' Der Stoß läge genau auf einem Haken.' : ''}</small>`; }
-      if (t.s.item === 'shim') { const k = st.parts[t.s.key]; h = `Luft zwischen Bügel und Ziegel: ${hookGap(k)} mm<small>Klick legt ein Plättchen unter, Rechtsklick nimmt eins weg</small>`; }
-      if (t.s.item === 'hook' && !t.s.err) { const on = rafters(g.h, t.s.side!).some((r) => Math.abs(r - t.s.p[0]) < 0.009); h = `Dachhaken<small>${on ? 'mittig auf dem Sparren' : 'nicht mittig auf dem Sparren'}</small>`; }
-      if (t.s.item === 'sign' && !t.s.err) h = 'Kontrollgang machen und freigeben';
-      if (['plug', 'hole', 'bracket', 'mc4', 'screw', 'tbolt'].includes(t.s.item) && !t.s.err) h += '<small>gedrückt halten</small>';
-      if (use && !t.s.err && g.count(use) < 1) { s = 'err'; h = `<span class="err">${ITEMS[use].name}: nichts mehr dabei</span>`; }
+      const err = g.blocker(t.s);
+      s = err ? 'err' : 'hit'; h = err ? `<span class="err">${err}</span>` : ITEMS[t.s.item].name;
+      if (t.s.item === 'rail') { const ln = planLines(g.h, st).find((x) => x.id === t.s.line)!, from = t.s.p[0] - t.s.len! / 2, end = from + t.s.len!, hk = hooksUnder(st, t.s.side!, ln.row, end - 0.08, end + 0.08).length; h = `${err ? h : `Schiene, Länge ${de(t.s.len!)} m`}<small>${key('↑')} ${key('↓')} oder Mausrad: ablängen. Bis Strangende fehlen ${de(ln.u1 - from)} m.${hk && end < ln.u1 - 0.03 ? ' Der Stoß läge genau auf einem Haken.' : ''}</small>`; }
+      if (t.s.item === 'shim') { const k = st.parts[t.s.key]; h = `Luft zwischen Bügel und Ziegel: ${hookGap(k)} mm<small>${err ?? 'Klick legt ein Plättchen unter'}${err ? ' ' : ', '}Rechtsklick nimmt eins weg</small>`; }
+      if (t.s.item === 'hook' && !err) { const off = this.offRafter(t.s); if (off) s = ''; h = `Dachhaken<small>${off ?? 'mittig auf dem Sparren'}</small>`; }
+      if (t.s.item === 'sign' && !err) h = 'Kontrollgang machen und freigeben';
+      if (['plug', 'hole', 'bracket', 'mc4', 'screw', 'tbolt'].includes(t.s.item) && !err) h += '<small>gedrückt halten</small>';
     } else if (t?.k === 'part') {
       s = 'hit'; const p = t.p; h = ITEMS[p.item].name;
       if (this.tool === 'meter') { const i = p.h!, v = voltageAt(st, p.side!, i); h = `${de(v, 1)} V<small>vom Stringanfang bis Modul ${i + 2}${v === 0 ? '. Weiter vorne im String ist eine Verbindung offen' : ''}</small>`; }

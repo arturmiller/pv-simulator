@@ -152,11 +152,12 @@ export class PartRenderer {
       pool.mesh.count = list.length; pool.mesh.instanceMatrix.needsUpdate = true;
     }
   }
-  setGhost(s: Slot | null): void {
+  /** Rot: geht nicht, gelb: geht, sitzt aber schlecht, grün: passt */
+  setGhost(s: Slot | null, warn = false): void {
     if (!s) { this.ghost.visible = false; return; }
     const { g, s: sh } = this.geo(s);
     if (sh.key !== this.ghostKey) { this.ghost.geometry = g; this.ghostKey = sh.key; }
-    this.ghostMat.color.set(s.err ? '#f87171' : '#4ade80'); this.ghostMat.emissive.set(s.err ? '#a01c1c' : '#1f8f4d');
+    this.ghostMat.color.set(s.err ? '#f87171' : warn ? '#fbbf24' : '#4ade80'); this.ghostMat.emissive.set(s.err ? '#a01c1c' : warn ? '#a86a00' : '#1f8f4d');
     this.ghost.position.set(...s.p); this.ghost.quaternion.set(...s.q); this.ghost.visible = true;
   }
   dispose(): void { for (const p of this.pools.values()) p.mesh.dispose(); for (const g of this.geos.values()) g.dispose(); }

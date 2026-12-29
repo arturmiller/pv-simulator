@@ -134,6 +134,36 @@ describe('Dachhaken', () => {
     const hit = { side: 'S' as const, u: x.u, v: (x.row + 0.5) * f.cl, t: 1, p: [0, 0, 0] as V3, c, r: x.row };
     return { g, x, c, hit };
   };
+  it('setzt einen abgenommenen Haken wieder ein und sagt vorher, was im Weg ist', () => {
+    const h = HOUSES[0], g = built('garage', 'haken'), st = g.st, hk = parts(st, 'hook')[5], [, side, c, r] = hk.key.split(':');
+    g.creative = false; st.belt = { hook: 1, screw: 4 };
+    expect(g.takeTile(side as Side, +c, +r).ok).toBe(true);
+    for (const s of parts(st, 'screw').filter((x) => x.key.startsWith(`screw:${hk.key.slice(5)}:`))) expect(g.remove(s).ok).toBe(true);
+    expect(g.remove(hk).ok).toBe(true);
+    const slot = hookSlot(h, st, { side: side as Side, u: hk.p[0] + 0.03, v: 0, t: 1, p: hk.p, c: +c, r: +r })!;
+    // Die Pfanne ist noch in der Hand: Vorschau und Klick müssen dasselbe sagen
+    expect(slot.err).toBeUndefined(); expect(g.blocker(slot)).toContain('mit G ab'); expect(g.place(slot).msg).toBe(g.blocker(slot));
+    g.layTile([0, 0, 0], null, 0, 0);
+    st.belt.hook = 0; expect(g.blocker(slot)).toContain('nichts mehr dabei'); st.belt.hook = 1;
+    expect(g.blocker(slot)).toBeUndefined(); expect(g.place(slot).ok).toBe(true); expect(st.parts[hk.key].p).toEqual(hk.p);
+    g.pickLaid(st.laid[0].id); expect(g.insertTile(side as Side, +c, +r).msg).toBe('Die Pfanne liegt flach.');
+  });
+  it('legt eine Pfanne nie auf die offene Stelle', () => {
+    const { g, c, x } = start(), f = roofOf(g.h), u = -f.half + (c + 0.5) * f.cw, v = (x.row + 0.5) * f.cl;
+    g.takeTile('S', c, x.row); g.layTile([0, 0, 0], 'S', u, v);
+    const a = g.st.laid[0];
+    expect(Math.abs(a.u - u) >= 0.31 || Math.abs(a.v - v) >= 0.38).toBe(true); expect(Math.hypot(a.u - u, a.v - v)).toBeLessThan(0.8);
+    // Auch nicht auf eine schon abgelegte Pfanne
+    g.st.hand = { cut: '', flipped: false, chalk: null, stress: 0 }; g.layTile([0, 0, 0], 'S', a.u, a.v);
+    const b = g.st.laid[1];
+    expect(Math.abs(a.u - b.u) >= 0.31 || Math.abs(a.v - b.v) >= 0.41).toBe(true);
+  });
+  it('behält das Material am Gürtel, wenn man ein weiteres schweres Teil ausbaut', () => {
+    const g = built('garage', 'schienen'); g.creative = false; g.st.belt = { rail: 4 };
+    const l = g.st.parts[parts(g.st, 'rail').slice(-1)[0].key].line!, last = parts(g.st, 'rail').filter((p) => p.line === l).slice(-1)[0];
+    for (let i = 0; i < 40 && g.st.parts[last.key]; i++) { const d = g.dependents(last).filter((p) => !g.dependents(p).length)[0]; g.remove(d ?? last); }
+    expect(g.st.parts[last.key]).toBeUndefined(); expect(g.st.belt.rail).toBe(4);
+  });
   it('braucht eine offene Stelle und freie Hände', () => {
     const { g, hit, c, x } = start();
     expect(hookSlot(h, g.st, hit)!.err).toBeTruthy();

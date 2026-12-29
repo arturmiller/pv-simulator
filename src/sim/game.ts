@@ -100,12 +100,18 @@ export class Game {
     return this.done(ok(`${m.label}: ${m.value}`, 'beep'));
   }
 
+  /** Warum sich hier gerade nichts setzen lässt. Vorschau und Klick fragen beide hier nach, damit Grün immer heißt: Es geht. */
+  blocker(s: Slot): string | undefined {
+    if (s.err || s.item === 'sign') return s.err;
+    if (s.item === 'shim') return this.count('shim') < 1 ? 'Keine Plättchen mehr dabei.' : undefined;
+    if (this.st.hand && s.item !== 'vent') return 'Du hast noch die Dachpfanne in der Hand. Leg sie erst mit G ab.';
+    if (s.key in this.st.parts) return 'Hier sitzt schon ein Teil.';
+    if (!ITEMS[s.item].tool && s.item !== 'hole' && this.count(s.item) < 1) return `${ITEMS[s.item].name}: nichts mehr dabei. Nachschub gibt es am ${this.st.wasReleased ? 'Materialaufzug oder am ' : ''}Lagerplatz (F).`;
+    return undefined;
+  }
   place(s: Slot, opt: { loose?: boolean } = {}): Result {
-    const { st, h } = this;
-    if (s.err) return no(s.err);
-    if (st.hand && s.item !== 'vent') return no('Du hast eine Dachpfanne in der Hand. Leg sie erst mit G ab.');
-    if (s.key in st.parts) return no('Hier sitzt schon ein Teil.');
-    if (!ITEMS[s.item].tool && s.item !== 'hole' && this.count(s.item) < 1) return no(`${ITEMS[s.item].name}: nichts mehr dabei. Nachschub gibt es am Lagerplatz (F).`);
+    const { st, h } = this, why = this.blocker(s);
+    if (why) return no(why);
     this.snap();
     if (!ITEMS[s.item].tool && s.item !== 'hole') this.use(s.item);
     const p: Part = { ...s };
@@ -222,8 +228,7 @@ export class Game {
       if (st.released) { st.released = false; msg = 'Das Gerüst ist verändert. Die Freigabe ist erloschen.'; }
       delete st.parts[`sign:${p.side}`];
       if (st.wasReleased && !Object.values(st.parts).some((x) => SCAFFOLD.includes(x.item))) { st.dismantled = true; msg = 'Das Gerüst ist komplett abgebaut.'; }
-    } else if (!ITEMS[p.item].tool) st.belt[p.item] = Math.min(ITEMS[p.item].max, (st.belt[p.item] ?? 0) + 1);
-    if (ITEMS[p.item].bulk > 0 && this.load() > CARRY) delete st.belt[p.item];
+    } else if (!ITEMS[p.item].tool && this.load() + ITEMS[p.item].bulk <= CARRY) st.belt[p.item] = Math.min(ITEMS[p.item].max, (st.belt[p.item] ?? 0) + 1);
     return this.done(ok(msg, 'clank'));
   }
 
@@ -349,11 +354,23 @@ export class Game {
     return n;
   }
   breakTile(why: string): Result { this.st.hand = null; this.st.stats.broken++; return this.done({ ok: false, msg: why, sound: 'crack' }); }
+  /** Nächster Platz auf dem Dach, an dem die Pfanne weder eine offene Stelle noch eine andere abgelegte Pfanne verdeckt */
+  private spot(side: Side, u: number, v: number): [number, number] {
+    const { st, h } = this, f = roofOf(h);
+    const open = Object.entries(st.tiles).filter(([k, t]) => t.out && k.startsWith(side)).map(([k]) => { const [, c, r] = k.split(':'); return [-f.half + (+c + 0.5) * f.cw, (+r + 0.5) * f.cl - 0.03]; });
+    const taken = [...open, ...st.laid.filter((x) => x.side === side).map((x) => [x.u, x.v])];
+    const free = (a: number, b: number) => !taken.some(([x, y]) => Math.abs(a - x) < 0.32 && Math.abs(b - y) < 0.42);
+    if (free(u, v)) return [u, v];
+    const all: [number, number][] = [];
+    for (let i = -14; i <= 14; i++) for (let j = -8; j <= 8; j++) { const a = u + i * 0.08, b = v + j * 0.08; if (Math.abs(a) < f.half - 0.2 && b > 0.2 && b < f.slope - 0.3 && free(a, b)) all.push([a, b]); }
+    return all.sort((a, b) => Math.hypot(a[0] - u, a[1] - v) - Math.hypot(b[0] - u, b[1] - v))[0] ?? [u, v];
+  }
   layTile(p: V3, side: Side | null, u: number, v: number): Result {
     const t = this.st.hand;
     if (!t) return no('Du hast keine Pfanne in der Hand.');
     this.snap();
     this.st.hand = null;
+    if (side) { [u, v] = this.spot(side, u, v); p = toWorld(this.h, side, u, v, 0.12); }
     const slide = side !== null && t.flipped ? 0.01 : undefined;
     this.st.laid.push({ ...t, id: this.st.nextId++, side, u, v, p, slide });
     return this.done(ok(slide ? 'Umgedreht findet die Pfanne keinen Halt!' : 'Pfanne sicher abgelegt', 'tile'));
