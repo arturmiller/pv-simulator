@@ -1,0 +1,61 @@
+# PV-Simulator
+
+3D-Spiel im Browser: Du bekommst ein Haus und eine Leistung und baust die PV-Anlage Handgriff für Handgriff selbst. Aufmaß nehmen, Gerüst und Unterkonstruktion planen, jedes Gerüstteil und jeden Bolzen setzen, Dachpfannen umdrehen und die Nase herausflexen, Haken, Schrauben, Schienen, Module, Elektrik, Abnahme, Gerüst abbauen.
+
+Das Spiel braucht Maus, Tastatur und einen Browser mit WebGL 2.
+
+## Häuser
+
+| Haus | Leistung | Besonderheit |
+| --- | --- | --- |
+| Garage mit Satteldach | 3,5 kWp | eine Dachseite, gerader Boden |
+| Einfamilienhaus | 7,0 kWp | zwei Gerüstlagen, Kamin im Modulfeld |
+| Haus am Hang mit Gaube | 9,7 kWp | schräger Boden, geteiltes Modulfeld |
+| Altbau | 13,2 kWp | ungleiche Sparren, Ost- und Westdach |
+
+Alle Häuser stehen in `src/sim/houses.ts`.
+
+## Starten
+
+Benötigt Node.js 22.12 oder neuer.
+
+```
+npm install
+npm run dev            # Entwicklungsserver
+npm test               # Tests der Spielregeln
+npm run build          # Typprüfung und Ausgabe nach dist/
+npm run build:single   # alles in einer HTML-Datei, dist-single/
+```
+
+## Steuerung
+
+| Taste | Wirkung |
+| --- | --- |
+| W A S D, Umschalt | gehen, schneller gehen |
+| Maus, Linksklick | umsehen, Teil setzen; gedrückt halten schraubt, bohrt oder schleift |
+| Rechtsklick | Teil ausbauen oder Schraube lösen |
+| Mausrad, 1 bis 0 | Teil oder Werkzeug wählen |
+| X | nächstes nötiges Teil in die Hand nehmen |
+| E | Leiter, Dach, Zählerschrank |
+| F | Lagerplatz oder Materialaufzug |
+| R, G | Dachpfanne umdrehen, ablegen |
+| H | Schutzausrüstung |
+| B, P | Bauplan, Planvorschau |
+| T, Z, N | Gewerk wechseln, rückgängig, Abnahme |
+
+## Veröffentlichen mit GitHub Pages
+
+`.github/workflows/pages.yml` testet und baut bei jedem Push. Veröffentlicht wird nur vom Zweig `main` und nur, wenn das Repository öffentlich ist (im kostenlosen Tarif gibt es Pages nicht für private Repositories).
+
+1. Settings → General → Danger Zone → Change visibility → Public
+2. Settings → Pages → Source: **GitHub Actions**
+3. Actions → „Prüfen und veröffentlichen“ → Run workflow
+
+## Aufbau
+
+- `src/sim/`: Spielregeln ohne Grafik. `houses.ts` Häuser, `plan.ts` Bauplan und Stückliste, `slots.ts` Einrastpunkte, `game.ts` Handgriffe, `electric.ts` Strings und Anschluss, `rules.ts` Gerüstfreigabe, Abnahme und Sterne
+- `src/view/`: Darstellung mit Three.js, Flex-Nahansicht und Geräusche
+- `src/ui/`: Menü, Bauplan, Lager, Elektrik, Bericht
+- `tests/`: Tests der Spielregeln
+
+Alle Modelle, Texturen und Geräusche werden im Code erzeugt, es gibt keine fremden Dateien. Die Bewertungsregeln sind für das Spiel vereinfacht und ersetzen keine Normen, Herstellerangaben oder Fachplanung.

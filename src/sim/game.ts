@@ -1,0 +1,361 @@
+import { CARRY, ITEMS, SCAFFOLD } from './catalog';
+import { armLocal, colAt, groundY, hash, hasTile, roofOf, sgn, tileKey, toWorld } from './geometry';
+import { houseById } from './houses';
+import { emptyPlan, goodPlan, lines, stringOrder } from './plan';
+import { inspectScaffold } from './rules';
+import { hookOffset, hookPos, PAD_H, parts, planLines, railRange, railsOf, scaffolds, screwsOf } from './slots';
+import type { HandTile, House, Issue, Item, Part, Result, Side, Slot, State, V3 } from './types';
+
+/** Raster der Nase auf der Unterseite: Spalten quer, Reihen in der Tiefe */
+export const NC = 56, NR = 3;
+export const NOSE_W = 0.28;
+export const cellX = (c: number): number => -NOSE_W / 2 + (c + 0.5) * (NOSE_W / NC);
+export const NOTCH = 0.02;
+
+export function newState(house: string, mode: State['mode'] = 'auftrag'): State {
+  const h = houseById(house);
+  const st: State = {
+    v: 1, house, mode, time: 0, seed: 1, measured: [], plan: emptyPlan(h), parts: {}, tiles: {}, hand: null, laid: [], lines: {}, belt: {},
+    ppe: false, released: false, wasReleased: false, power: false, dismantled: false, finished: false, nextId: 1,
+    el: { mainOn: true, locked: false, tested: false, wires: {}, dc: {}, dcOn: false, acOn: false, meas: {}, pe: false },
+    stats: { broken: 0, falls: 0, noPpe: 0, shocks: 0, offcut: 0, taken: {}, dismantle: 0, tripped: 0 },
+  };
+  if (mode === 'uebung') { st.plan = goodPlan(h); st.measured = measurePoints(h).map((m) => m.key); }
+  return st;
+}
+
+export interface MeasurePoint { key: string; label: string; value: string; p: V3 }
+export function measurePoints(h: House): MeasurePoint[] {
+  const f = roofOf(h), m = (x: number) => x.toFixed(2).replace('.', ',') + ' m';
+  const g = (x: number) => groundY(h, x);
+  const out: MeasurePoint[] = [
+    { key: 'eave', label: 'Traufhöhe', value: m(f.eaveY - g(0)), p: toWorld(h, 'S', 0, 0.05, 0.05) },
+    { key: 'length', label: 'Dachlänge an der Traufe', value: m(2 * f.half), p: toWorld(h, 'S', -f.half + 0.1, 0.05, 0.05) },
+    { key: 'slope', label: 'Länge der Dachschräge', value: m(f.slope), p: toWorld(h, 'S', f.half - 0.1, f.slope - 0.1, 0.08) },
+    { key: 'pitch', label: 'Dachneigung', value: `${h.pitch}°`, p: toWorld(h, 'S', f.half - 0.1, f.slope * 0.45, 0.08) },
+    { key: 'rafter', label: 'Sparrenabstand', value: m((h.L - 0.12) / Math.round((h.L - 0.12) / h.rafterGap)), p: toWorld(h, 'S', h.L * 0.28, 0.05, 0.02) },
+  ];
+  h.obstacles.filter((o) => o.side === 'S').forEach((o, i) => out.push({ key: `ob${i}`, label: o.kind === 'chimney' ? 'Kamin' : 'Gaube', value: `${m(o.u1 - o.u0)} breit`, p: toWorld(h, 'S', (o.u0 + o.u1) / 2, o.v0, 0.5) }));
+  if (h.sides.includes('N')) out.push({ key: 'north', label: `${h.sideNames.N}`, value: h.obstacles.some((o) => o.side === 'N') ? 'mit Kamin' : 'frei', p: toWorld(h, 'N', 0, 0.05, 0.05) });
+  return out;
+}
+
+export const newTile = (): HandTile => ({ cut: '0'.repeat(NC * NR), flipped: false, chalk: null, stress: 0 });
+const ok = (msg?: string, sound?: string): Result => ({ ok: true, msg, sound });
+const no = (msg: string): Result => ({ ok: false, msg, sound: 'no' });
+
+export class Game {
+  h: House;
+  st: State;
+  /** im Übungsaufbau und in Tests: Material unbegrenzt */
+  creative = false;
+  private undoStack: string[] = [];
+  onChange: () => void = () => {};
+
+  constructor(st: State) { this.st = st; this.h = houseById(st.house); }
+
+  snap(): void {
+    if (this.creative) return;
+    this.undoStack.push(JSON.stringify(this.st));
+    if (this.undoStack.length > 30) this.undoStack.shift();
+  }
+  undo(): Result {
+    const s = this.undoStack.pop();
+    if (!s) return no('Es gibt nichts zum Rückgängigmachen.');
+    const { time, stats } = this.st;
+    this.st = JSON.parse(s) as State;
+    // Zeit und Unfälle lassen sich nicht zurückdrehen
+    this.st.time = time;
+    Object.assign(this.st.stats, { falls: stats.falls, broken: stats.broken, shocks: stats.shocks, noPpe: stats.noPpe });
+    this.onChange();
+    return ok('Letzter Schritt zurückgenommen');
+  }
+  private done(r: Result): Result { this.onChange(); return r; }
+
+  count(i: Item): number { return this.creative ? 99 : (this.st.belt[i] ?? 0); }
+  load(): number { return Object.entries(this.st.belt).reduce((n, [i, c]) => n + ITEMS[i as Item].bulk * (c ?? 0), 0); }
+  private use(i: Item): boolean {
+    if (!this.creative) { if (this.count(i) < 1) return false; this.st.belt[i]!--; }
+    this.st.stats.taken[i] = (this.st.stats.taken[i] ?? 0) + 1;
+    return true;
+  }
+  take(i: Item): Result {
+    const inf = ITEMS[i], have = this.st.belt[i] ?? 0;
+    if (inf.tool) return no('Werkzeuge hast du immer dabei.');
+    if (have >= inf.max) return no(`Mehr als ${inf.max} passen nicht an den Gürtel.`);
+    let n = Math.min(inf.pack, inf.max - have);
+    if (inf.bulk > 0) n = Math.min(n, Math.floor((CARRY - this.load()) / inf.bulk));
+    if (n < 1) return no('Das ist zu schwer. Leg erst etwas zurück.');
+    this.st.belt[i] = have + n;
+    return this.done(ok(`${n} × ${inf.name}`, 'pick'));
+  }
+  putBack(i: Item): Result { delete this.st.belt[i]; return this.done(ok()); }
+
+  measure(key: string): Result {
+    const m = measurePoints(this.h).find((x) => x.key === key);
+    if (!m || this.st.measured.includes(key)) return no('Schon gemessen.');
+    this.st.measured.push(key);
+    return this.done(ok(`${m.label}: ${m.value}`, 'beep'));
+  }
+
+  place(s: Slot, opt: { loose?: boolean } = {}): Result {
+    const { st, h } = this;
+    if (s.err) return no(s.err);
+    if (st.hand && s.item !== 'vent') return no('Du hast eine Dachpfanne in der Hand. Leg sie erst mit G ab.');
+    if (s.key in st.parts) return no('Hier sitzt schon ein Teil.');
+    if (!ITEMS[s.item].tool && s.item !== 'hole' && this.count(s.item) < 1) return no(`${ITEMS[s.item].name}: nichts mehr dabei. Nachschub gibt es am Lagerplatz (F).`);
+    this.snap();
+    if (!ITEMS[s.item].tool && s.item !== 'hole') this.use(s.item);
+    const p: Part = { ...s };
+    delete p.err;
+    let msg: string | undefined, sound = 'clank';
+    switch (s.item) {
+      case 'spindle': {
+        const sc = scaffolds(h, st).find((x) => x.side === s.side)!;
+        p.need = sc.base - s.p[1];
+        p.adj = Math.max(0.06, p.need + (hash(s.key) * 0.16 - 0.08));
+        if (Math.abs(p.adj - p.need) < 0.02) p.adj += 0.03;
+        p.adj = Math.round(p.adj * 100) / 100;
+        break;
+      }
+      case 'hook': {
+        const { side, c } = hookPos(p);
+        p.off = hookOffset(h, side, p.p[0], c);
+        p.gap0 = [-1, 2, 5][Math.floor(hash(s.key + h.id) * 3)];
+        p.shims = 0;
+        msg = `Luft zwischen Bügel und Ziegel: ${p.gap0} mm`;
+        break;
+      }
+      case 'screw': p.tight = 0; sound = 'tick'; break;
+      case 'tbolt': case 'endc': case 'midc': p.nm = 0; sound = 'tick'; break;
+      case 'rail': {
+        const l = planLines(h, st).find((x) => x.id === s.line)!;
+        if (!(l.id in st.lines)) st.lines[l.id] = Math.round((hash(l.id + h.id) < 0.5 ? -1 : 1) * (4 + hash(l.id) * 9));
+        if (s.len! < 3.29) { st.stats.offcut += 0; sound = 'saw'; }
+        break;
+      }
+      case 'plug': {
+        const f = h.faultyPlug;
+        const factory = !!f && f.side === s.side && f.i === s.h && !st.el.meas.faultSeen;
+        if (factory) st.el.meas.faultSeen = '1';
+        p.bad = !!opt.loose || factory;
+        sound = opt.loose ? 'tick' : 'click';
+        msg = opt.loose ? undefined : 'Klick';
+        break;
+      }
+      case 'module': sound = 'thud'; break;
+      case 'vent': { st.tiles[s.line!] = { vent: true }; sound = 'thud'; break; }
+      case 'net': case 'cable': sound = 'cloth'; break;
+      case 'hole': sound = 'none'; break;
+      default: break;
+    }
+    st.parts[s.key] = p;
+    return this.done(ok(msg, sound));
+  }
+
+  /** Teile, die auf diesem Teil aufbauen und zuerst weg müssen */
+  dependents(p: Part): Part[] {
+    const { st, h } = this, k = p.key.split(':'), s = p.side, out: string[] = [];
+    const i = Number(k[2]), l = Number(k[3]);
+    switch (p.item) {
+      case 'pad': out.push(`spindle:${s}:${k[2]}:${k[3]}`); break;
+      case 'spindle': out.push(`frame:${s}:${i}:0`); break;
+      case 'frame':
+        out.push(`frame:${s}:${i}:${l + 1}`, `post:${s}:${i}:${l + 1}`, `holder:${s}:${i}:${l + 1}`);
+        for (const b of [i - 1, i]) {
+          out.push(`deck:${s}:${b}:${l + 1}:0`, `deck:${s}:${b}:${l + 1}:1`, `hatch:${s}:${b}:${l + 1}`, `diag:${s}:${b}:${l}`);
+          if (l === 0) out.push(`ledger:${s}:${b}`); else out.push(`guard:${s}:${b}:${l}:0`, `guard:${s}:${b}:${l}:1`, `toe:${s}:${b}:${l}`);
+        }
+        if (l > 0) out.push(`bolt:${s}:${i}:${l}:0`, `bolt:${s}:${i}:${l}:1`);
+        for (const e of ['e0', 'e1']) if (l > 0 && (e === 'e0' ? i === 0 : i === (st.plan.sides[s!]?.scaffold.bays ?? -1))) out.push(`guard:${s}:${e}:${l}:0`, `guard:${s}:${e}:${l}:1`, `toe:${s}:${e}:${l}`);
+        break;
+      case 'post':
+        out.push(`bolt:${s}:${i}:${l}:1`, `net:${s}:${i - 1}`, `net:${s}:${i}`);
+        for (const b of [i - 1, i, i === 0 ? 'e0' : 'x', i === st.plan.sides[s!]?.scaffold.bays ? 'e1' : 'x']) out.push(`guard:${s}:${b}:${l}:0`, `guard:${s}:${b}:${l}:1`, `toe:${s}:${b}:${l}`);
+        break;
+      case 'ring': out.push(`holder:${s}:${k[2]}:${k[3]}`); break;
+      case 'hook': {
+        const { r } = hookPos(p);
+        out.push(...screwsOf(st, p).map((x) => x.key), `tbolt:${p.key.slice(5)}`);
+        return [...parts(st, 'rail', s).filter((x) => x.h === r && railRange(x)[0] <= p.p[0] && railRange(x)[1] >= p.p[0]), ...out.flatMap((x) => (st.parts[x] ? [st.parts[x]] : []))];
+      }
+      case 'screw': { const hk = `hook:${k.slice(1, 4).join(':')}`; if (st.parts[`tbolt:${hk.slice(5)}`]) out.push(`tbolt:${hk.slice(5)}`); break; }
+      case 'rail': {
+        const all = railsOf(st, p.line!), at = all.findIndex((x) => x.key === p.key), [a, b] = railRange(p);
+        const ln = planLines(h, st).find((x) => x.id === p.line);
+        return [...all.slice(at + 1), ...Object.values(st.parts).filter((x) => x.line === p.line && x.key !== p.key && x.item !== 'rail' && x.p[0] >= a - 0.02 && x.p[0] <= b + 0.02),
+          ...(ln ? parts(st, 'module', s).filter((x) => Number(x.key.split(':')[2].split('.')[0]) === ln.r && x.p[0] > a - 0.6 && x.p[0] < b + 0.6) : [])];
+      }
+      case 'module': {
+        const [r, c] = k[2].split('.').map(Number), sp = st.plan.sides[s!]!;
+        const o = stringOrder(sp).findIndex((x) => x.r === r && x.c === c);
+        out.push(`plug:${s}:${o - 1}`, `plug:${s}:${o}`);
+        for (const ln of lines(h, s!, sp)) if (ln.r === r && ln.c0 <= c && ln.c1 >= c) { out.push(`midc:${ln.id}:${c - 1}`, `midc:${ln.id}:${c}`); if (ln.c0 === c) out.push(`endc:${ln.id}:L`); if (ln.c1 === c) out.push(`endc:${ln.id}:R`); }
+        break;
+      }
+      case 'bracket': out.push('inverter'); break;
+      case 'vent': out.push(`dc:${s}`); break;
+      case 'dc': out.push(`mc4:${s}:+`, `mc4:${s}:-`, `label:${s}:+`, `label:${s}:-`); break;
+      default: break;
+    }
+    return out.flatMap((x) => (st.parts[x] ? [st.parts[x]] : []));
+  }
+
+  remove(p: Part): Result {
+    const { st } = this;
+    if (p.item === 'hole') return no('Ein Bohrloch bleibt.');
+    if (p.item === 'sign') return no('Das Freigabeschild verschwindet, sobald du das Gerüst veränderst.');
+    if ((p.item === 'tbolt' || p.item === 'endc' || p.item === 'midc') && (p.nm ?? 0) > 0) { this.snap(); p.nm = 0; return this.done(ok('Gelöst', 'ratchet')); }
+    const dep = this.dependents(p);
+    if (dep.length) return no(`Erst abbauen, was daran hängt: ${[...new Set(dep.map((d) => ITEMS[d.item].name))].slice(0, 3).join(', ')}`);
+    this.snap();
+    delete st.parts[p.key];
+    let msg: string | undefined = `${ITEMS[p.item].name} ausgebaut`;
+    if (p.item === 'vent') st.tiles[p.line!] = { out: true };
+    if (SCAFFOLD.includes(p.item)) {
+      if (p.item === 'holder' && st.wasReleased) {
+        const l = Number(p.key.split(':')[3]);
+        if (parts(st, 'frame', p.side).some((f) => Number(f.key.split(':')[3]) >= l) || (parts(st, 'post', p.side).length > 0)) { st.stats.dismantle++; msg = 'Der Anker war noch nötig: Darüber steht noch Gerüst.'; }
+      }
+      if (st.released) { st.released = false; msg = 'Das Gerüst ist verändert. Die Freigabe ist erloschen.'; }
+      delete st.parts[`sign:${p.side}`];
+      if (st.wasReleased && !Object.values(st.parts).some((x) => SCAFFOLD.includes(x.item))) { st.dismantled = true; msg = 'Das Gerüst ist komplett abgebaut.'; }
+    } else if (!ITEMS[p.item].tool) st.belt[p.item] = Math.min(ITEMS[p.item].max, (st.belt[p.item] ?? 0) + 1);
+    if (ITEMS[p.item].bulk > 0 && this.load() > CARRY) delete st.belt[p.item];
+    return this.done(ok(msg, 'clank'));
+  }
+
+  // --- Gerüst ---
+  turnSpindle(p: Part, d: number): void { p.adj = Math.round(Math.max(0.02, Math.min(0.9, (p.adj ?? 0) + d)) * 1000) / 1000; this.onChange(); }
+  release(side: Side, slot: Slot): { r: Result; issues: Issue[] } {
+    if (slot.err) return { r: no(slot.err), issues: [] };
+    const issues = inspectScaffold(this.h, this.st, side);
+    if (issues.length) return { r: no(`Keine Freigabe: ${issues.length} Mängel`), issues };
+    this.snap();
+    this.st.parts[slot.key] = { ...slot };
+    const all = this.h.sides.filter((s) => this.st.plan.sides[s]).every((s) => this.st.parts[`sign:${s}`]);
+    if (all) { this.st.released = true; this.st.wasReleased = true; }
+    return { r: this.done(ok(all ? 'Gerüst freigegeben. Du darfst jetzt aufs Dach.' : 'Diese Seite ist freigegeben.', 'fanfare')), issues: [] };
+  }
+
+  // --- Dachpfannen ---
+  takeTile(side: Side, c: number, r: number): Result {
+    const { st, h } = this, k = tileKey(side, c, r), t = st.tiles[k];
+    if (!hasTile(h, side, c, r) || t?.out) return no('Hier liegt keine Pfanne.');
+    if (t?.vent) return no('Das ist die Durchgangspfanne.');
+    if (st.hand) return no('Du hast schon eine Pfanne in der Hand.');
+    if (parts(st, 'module', side).some((m) => { const [u, v] = [m.p[0], this.vOf(side, m.p)]; const tu = -roofOf(h).half + (c + 0.5) * roofOf(h).cw, tv = (r + 0.5) * roofOf(h).cl; return Math.abs(u - tu) < 0.6 && Math.abs(v - tv) < 0.95; })) return no('Darüber liegt ein Modul.');
+    if (st.parts[`hook:${k}`] && st.parts[`tbolt:${k}`]) return no('An diesem Haken hängt schon die Schiene.');
+    this.snap();
+    st.hand = { ...newTile(), cut: t?.cut ?? '0'.repeat(NC * NR) };
+    st.tiles[k] = { out: true };
+    return this.done(ok(undefined, 'tile'));
+  }
+  private vOf(side: Side, p: V3): number { const f = roofOf(this.h); return (f.eaveZ - sgn(side) * p[2]) * f.cos + (p[1] - f.eaveY) * f.sin; }
+
+  /** Wie gut passt der Ausschnitt zum Haken an dieser Stelle? */
+  notch(side: Side, c: number, r: number, cut: string): { need: boolean; done: number; over: number } {
+    const hk = this.st.parts[`hook:${tileKey(side, c, r)}`];
+    let zone = 0, hit = 0, over = 0;
+    const arm = hk ? armLocal(this.h, side, hk.p[0], c) : 99;
+    for (let i = 0; i < NC; i++) for (let j = 0; j < NR; j++) {
+      const inZone = Math.abs(cellX(i) - arm) <= NOTCH + 0.001, gone = cut[j * NC + i] === '1';
+      if (inZone) { zone++; if (gone) hit++; } else if (gone && Math.abs(cellX(i) - arm) > NOTCH + 0.012) over++;
+    }
+    return { need: !!hk, done: zone ? hit / zone : 1, over };
+  }
+  insertTile(side: Side, c: number, r: number): Result {
+    const { st, h } = this, k = tileKey(side, c, r);
+    if (!st.hand) return no('Du hast keine Pfanne in der Hand.');
+    if (!hasTile(h, side, c, r) || !st.tiles[k]?.out) return no('Hier ist kein Platz frei.');
+    if (st.hand.flipped) return no('Dreh die Pfanne erst wieder um (R).');
+    const n = this.notch(side, c, r, st.hand.cut);
+    this.snap();
+    const lifted = n.need && n.done < 0.9, leaky = n.over > 12;
+    st.tiles[k] = { ...(st.hand.cut.includes('1') ? { cut: st.hand.cut } : {}), ...(lifted ? { lifted } : {}), ...(leaky ? { leaky } : {}) };
+    st.hand = null;
+    if (!Object.keys(st.tiles[k]).length) delete st.tiles[k];
+    return this.done(ok(lifted ? 'Die Pfanne kippelt: Die Nase stößt noch an den Haken.' : n.need ? 'Die Pfanne liegt flach.' : undefined, 'tile'));
+  }
+  flip(): Result { if (!this.st.hand) return no('Nimm erst eine Dachpfanne in die Hand.'); this.st.hand.flipped = !this.st.hand.flipped; return this.done(ok(undefined, 'tile')); }
+  /** Bügellage des nächsten Hakens, dessen Pfanne noch fehlt */
+  nextArm(u: number, v: number, side: Side): { c: number; r: number; arm: number } | null {
+    const f = roofOf(this.h);
+    let best: { c: number; r: number; arm: number } | null = null, bd = 1e9;
+    for (const hk of parts(this.st, 'hook', side)) {
+      const { c, r } = hookPos(hk);
+      if (!this.st.tiles[tileKey(side, c, r)]?.out) continue;
+      const d = Math.hypot(hk.p[0] - u, r * f.cl - v);
+      if (d < bd) { bd = d; best = { c, r, arm: armLocal(this.h, side, hk.p[0], c) }; }
+    }
+    return best;
+  }
+  /** Zellen der Nase wegschleifen */
+  grind(cellsHit: number[]): number {
+    const t = this.st.hand;
+    if (!t) return 0;
+    const a = t.cut.split('');
+    let n = 0;
+    for (const i of cellsHit) if (a[i] === '0') { a[i] = '1'; n++; }
+    if (n) t.cut = a.join('');
+    return n;
+  }
+  breakTile(why: string): Result { this.st.hand = null; this.st.stats.broken++; return this.done({ ok: false, msg: why, sound: 'crack' }); }
+  layTile(p: V3, side: Side | null, u: number, v: number): Result {
+    const t = this.st.hand;
+    if (!t) return no('Du hast keine Pfanne in der Hand.');
+    this.snap();
+    this.st.hand = null;
+    const slide = side !== null && t.flipped ? 0.01 : undefined;
+    this.st.laid.push({ ...t, id: this.st.nextId++, side, u, v, p, slide });
+    return this.done(ok(slide ? 'Umgedreht findet die Pfanne keinen Halt!' : 'Pfanne sicher abgelegt', 'tile'));
+  }
+  pickLaid(id: number): Result {
+    if (this.st.hand) return no('Du hast schon eine Pfanne in der Hand.');
+    const i = this.st.laid.findIndex((x) => x.id === id);
+    if (i < 0) return no('Weg.');
+    const t = this.st.laid.splice(i, 1)[0];
+    this.st.hand = { cut: t.cut, flipped: t.flipped, chalk: t.chalk, stress: t.stress };
+    return this.done(ok(undefined, 'tile'));
+  }
+  spareTile(): Result {
+    if (this.st.hand) return no('Du hast schon eine Pfanne in der Hand.');
+    if (!this.use('tile')) return no('Keine Ersatzpfanne dabei. Nachschub gibt es am Lagerplatz (F).');
+    this.st.hand = newTile();
+    return this.done(ok('Ersatzpfanne in der Hand', 'tile'));
+  }
+  addShim(key: string, d: number): Result {
+    const hk = this.st.parts[key];
+    if (screwsOf(this.st, hk).some((s) => (s.tight ?? 0) >= 1)) return no('Der Haken ist schon festgeschraubt.');
+    if (d > 0 && !this.use('shim')) return no('Keine Plättchen dabei. Nachschub gibt es am Lagerplatz (F).');
+    if (d < 0 && !hk.shims) return no('Hier liegt kein Plättchen.');
+    hk.shims = (hk.shims ?? 0) + d;
+    if (d < 0) this.st.belt.shim = (this.st.belt.shim ?? 0) + 1;
+    return this.done(ok(`Luft zwischen Bügel und Ziegel: ${hookGap(hk)} mm`, 'tick'));
+  }
+
+  // --- Schrauben ---
+  drive(p: Part, dt: number): boolean {
+    if ((p.tight ?? 0) >= 1) return false;
+    p.tight = Math.min(1, (p.tight ?? 0) + dt * 1.1);
+    this.onChange();
+    return true;
+  }
+  torque(p: Part, dt: number): void { p.nm = Math.min(60, (p.nm ?? 0) + dt * (p.item === 'tbolt' ? 17 : 9)); this.onChange(); }
+  alignLine(id: string, d: number): Result {
+    if (!(id in this.st.lines)) return no('Hier liegt noch keine Schiene.');
+    if (parts(this.st, 'tbolt').some((b) => b.line === id && (b.nm ?? 0) > 0)) return no('Die Schrauben sind schon fest. Löse sie erst mit Rechtsklick.');
+    this.st.lines[id] += d;
+    return this.done(ok());
+  }
+
+  // --- Unfälle ---
+  fall(): Result { this.st.stats.falls++; if (this.st.hand) { this.st.hand = null; this.st.stats.broken++; } return this.done({ ok: false, msg: 'Absturz!', sound: 'fall' }); }
+  /** Handfeste Kollision: liegt hier ein Belag? */
+  colAt(u: number): number { return colAt(this.h, u); }
+}
+
+export const hookGap = (p: Part): number => (p.gap0 ?? 5) + 3 * (p.shims ?? 0);
+export const torqueRange = (i: Item): [number, number] => (i === 'tbolt' ? [25, 30] : [12, 14.5]);
+export const spindleOk = (p: Part): boolean => Math.abs((p.adj ?? 0) - (p.need ?? 0)) <= 0.0101;
+export const padHeight = PAD_H;

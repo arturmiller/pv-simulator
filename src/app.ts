@@ -1,0 +1,521 @@
+import * as THREE from 'three';
+import { BELTS, ITEMS, PHASES, SCAFFOLD, USES } from './sim/catalog';
+import { autobuild } from './sim/auto';
+import { voltageAt } from './sim/electric';
+import { Game, hookGap, measurePoints, newState, spindleOk, torqueRange, type MeasurePoint } from './sim/game';
+import { dist, groundY, rafters, roofOf, tileKey, toWorld } from './sim/geometry';
+import { cells, lines, STOCK } from './sim/plan';
+import { phaseOf, report, screwInRafter, tasks } from './sim/rules';
+import { eDist, hookPos, hookSlot, hooksUnder, parts, pick, planLines, REACH, roofHit, scaffolds, slots, ventSlot, type RoofHit } from './sim/slots';
+import type { Item, LaidTile, Part, Phase, Result, Side, Slot, State, V3 } from './sim/types';
+import { Player } from './player';
+import { saveFile, store, type Settings } from './store';
+import { Hud } from './ui/hud';
+import { KEYS, menuScreen } from './ui/menu';
+import { btn, de, el, key } from './ui/dom';
+import { depotPanel, electricPanel, finishPanel, reportPanel } from './ui/panels';
+import { openPlanner } from './ui/planner';
+import { Sfx } from './view/audio';
+import { FlexView } from './view/flexview';
+import { PartRenderer, itemGeo, shapeOf } from './view/partmesh';
+import { toolGeo } from './view/tools';
+import { World } from './view/world';
+
+type Target =
+  | { k: 'slot'; s: Slot } | { k: 'part'; p: Part } | { k: 'tile'; hit: RoofHit } | { k: 'open'; hit: RoofHit } | { k: 'lay'; hit: RoofHit | null; p: V3 }
+  | { k: 'laid'; t: LaidTile } | { k: 'measure'; m: MeasurePoint } | null;
+const NEXT: Partial<Record<Phase, Item[]>> = {
+  geruest: ['pad', 'spindle', 'level', 'frame', 'ledger', 'diag', 'deck', 'hatch', 'post', 'bolt', 'guard', 'toe', 'holder', 'net', 'sign'],
+  schienen: ['rail', 'joiner', 'cord', 'wrench', 'cable', 'pa'], module: ['module', 'plug', 'midc', 'wrench'],
+  elektrik: ['vent', 'dc', 'bracket', 'inverter', 'crimp', 'label'],
+};
+
+export class App {
+  private renderer: THREE.WebGLRenderer;
+  private cam = new THREE.PerspectiveCamera(70, 1, 0.03, 420);
+  private canvas: HTMLCanvasElement;
+  private hud = new Hud();
+  readonly sfx = new Sfx();
+  settings: Settings = store.settings();
+  game: Game | null = null; world: World | null = null; player: Player | null = null; private pr: PartRenderer | null = null;
+  private modal: HTMLElement | null = null; private menuEl: HTMLElement | null = null;
+  tool: Item = 'tape'; gw: Phase = 'mass';
+  private cut = STOCK; private target: Target = null;
+  private keys = new Set<string>(); private down = false; private hold: { t: number; s?: Slot; p?: Part; warned?: boolean } | null = null;
+  private flex: FlexView | null = null; private flexArm: number | null = null;
+  private vm = new THREE.Group(); private vmKey = ''; private held: THREE.Mesh | null = null; private bob = 0; private kick = 0;
+  private overlay = true; private ov = new THREE.Group();
+  private slotCache = new Map<string, Slot[]>(); private dirty = true; private saveT = 0; private lastPhase: Phase = 'mass';
+  private locked = false; private free = false; private edge = 0; private raining = false; private flipA = 0; private issueMarks = new THREE.Group();
+  private last = performance.now();
+
+  constructor(private root: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 0.95;
+    this.canvas = this.renderer.domElement; this.canvas.className = 'view'; this.canvas.tabIndex = 0;
+    root.append(this.canvas, this.hud.root); this.hud.root.classList.add('off');
+    this.cam.rotation.order = 'YXZ'; this.cam.add(this.vm); this.vm.scale.setScalar(0.72); this.vm.position.set(0.2, -0.19, -0.42);
+    this.apply(); this.events();
+    this.showMenu();
+    this.renderer.setAnimationLoop(() => this.frame());
+  }
+  apply(): void {
+    store.setSettings(this.settings); this.sfx.toggle(this.settings.sound);
+    const hi = this.settings.quality === 'hoch';
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, hi ? 2 : 1)); this.renderer.shadowMap.enabled = hi;
+    this.world?.scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m && 'needsUpdate' in m) m.needsUpdate = true; });
+    this.resize();
+  }
+  private resize(): void { const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight; this.renderer.setSize(w, h, false); this.cam.aspect = w / h; this.cam.updateProjectionMatrix(); }
+
+  // --- Ablauf ---
+  showMenu(): void {
+    this.save(); this.closeModal(false); this.sfx.quiet(); if (document.pointerLockElement) document.exitPointerLock();
+    this.hud.root.classList.add('off'); this.menuEl?.remove();
+    if (!this.world) { this.load(newState('garage', 'uebung')); autobuild(this.game!, 'module'); this.game!.st.parts = Object.fromEntries(Object.entries(this.game!.st.parts).filter(([, p]) => !SCAFFOLD.includes(p.item) && !['ring', 'holder'].includes(p.item))); this.game!.st.wasReleased = false; this.refresh(); this.game = null; }
+    else this.game = null;
+    this.menuEl = menuScreen({ settings: this.settings, apply: () => this.apply(), start: (h, m, fresh, from) => this.start(h, m, fresh, from), load: (st) => { this.load(st); this.enter(); } });
+    this.root.append(this.menuEl);
+  }
+  start(house: string, mode: State['mode'], fresh: boolean, from?: Phase): void {
+    this.sfx.unlock();
+    const st = (!fresh && store.load(house, mode)) || newState(house, mode);
+    this.load(st);
+    const g = this.game!;
+    if (mode === 'uebung' && from && from !== 'geruest') {
+      autobuild(g, PHASES[PHASES.indexOf(from) - 1]); st.time = 0;
+      if (from !== 'elektrik' && from !== 'abbau') { const s = scaffolds(g.h, st)[0]; this.player!.go({ label: '', to: this.player!.roofPoint(s.side, from === 'haken' ? cells(st.plan.sides[s.side]!)[0].u0 : 0, 0.5), roof: true }); this.player!.pitch = -0.6; }
+      else if (from === 'elektrik') { this.player!.pos = [g.h.L / 2 + 2.1, groundY(g.h, g.h.L / 2 + 2.1), 0]; this.player!.yaw = Math.PI / 2; }
+      this.refresh();
+    }
+    const brief = fresh && mode !== 'uebung';
+    this.enter(!brief);
+    if (brief) this.briefing();
+  }
+  private load(st: State): void {
+    this.world?.dispose(); this.pr?.dispose(); this.flex?.dispose();
+    this.game = new Game(st); this.game.onChange = () => { this.dirty = true; };
+    this.world = new World(this.game.h); this.pr = new PartRenderer(this.game.h.tile);
+    this.world.scene.add(this.pr.group, this.cam, this.ov, this.issueMarks); this.issueMarks.clear();
+    this.flex = new FlexView(this.cam, this.world.tileMat, this.game.h.tile);
+    this.player = new Player(this.game.h, [-0.6, groundY(this.game.h, 0), this.game.h.D / 2 + 5]);
+    this.player.onStep = () => this.sfx.play('step'); this.player.onWarn = (m) => this.hud.toast(m, 'bad');
+    this.player.onFall = () => this.fall();
+    this.lastPhase = phaseOf(this.game.h, st); this.setGw(this.lastPhase); this.vmKey = ''; this.raining = false; this.refresh();
+  }
+  private enter(grab = true): void { this.menuEl?.remove(); this.menuEl = null; this.hud.root.classList.remove('off'); if (grab) this.grab(); }
+  private briefing(): void {
+    const g = this.game!, s = el('div', 'sheet'); s.style.maxWidth = '720px';
+    s.append(el('h1', '', g.h.name), el('p', '', `${g.st.mode === 'frei' ? 'Freies Bauen: Du entscheidest, wie viele Module aufs Dach kommen.' : `Auftrag: ${g.h.target} Module, zusammen ${de((g.h.target * 440) / 1000, 1)} kWp.`} ${g.h.text}`), el('p', '', 'Zuerst nimmst du mit dem Laser-Maßband das Aufmaß, dann zeichnest du mit B den Bauplan. Fehler verhindert das Spiel nicht, sie zeigen sich spätestens bei der Abnahme.'), el('h3', '', 'Steuerung'), el('div', '', KEYS), btn('Los geht’s', () => this.closeModal(), 'main'));
+    this.open(s);
+  }
+  private save(): void { if (this.game && this.game.st.mode !== 'uebung') store.save(this.game.st); }
+  private fall(): void {
+    const g = this.game!; if (g.st.stats.falls && performance.now() - this.edge < 1200) return; this.edge = performance.now();
+    this.say(g.fall()); this.hud.fade('Absturz! Du beginnst wieder am Boden.');
+    this.player!.roof = false; this.player!.pos = [this.player!.pos[0] * 0.3, groundY(g.h, 0), g.h.D / 2 + 4.4]; this.player!.yaw = 0; this.player!.pitch = 0;
+  }
+
+  // --- Fenster ---
+  private open(sheet: HTMLElement): void { this.closeModal(false); this.stopFlex(); this.primaryUp(); this.modal = el('div', 'modal'); this.modal.append(sheet); this.modal.setAttribute('role', 'dialog'); this.root.append(this.modal); if (document.pointerLockElement) document.exitPointerLock(); (sheet.querySelector('button.main') as HTMLElement | null)?.focus({ preventScroll: true }); }
+  closeModal(grab = true): void { if (!this.modal) return; this.modal.remove(); this.modal = null; if (grab) this.grab(); }
+  private pause(): void {
+    if (this.modal || this.menuEl || !this.game) return;
+    const s = el('div', 'sheet'), b = el('div', 'tabs'); s.style.maxWidth = '680px';
+    b.append(btn('Weiter', () => this.closeModal(), 'main'), btn('Spielstand als Datei sichern', () => { void saveFile(`pv-simulator-${this.game!.h.id}.json`, JSON.stringify(this.game!.st)).then((m) => this.hud.toast(m, m.startsWith('Nicht') ? 'bad' : 'good')); }), btn('Abnahme', () => this.finish()), btn('Zur Hausauswahl', () => this.showMenu()));
+    s.append(el('h2', '', 'Pause'), b, el('h3', '', 'Steuerung'), el('div', '', KEYS)); this.open(s);
+  }
+  private finish(): void {
+    const g = this.game!;
+    this.open(finishPanel(g, () => {
+      const r = report(g.h, g.st); g.st.finished = true; if (g.st.mode === 'auftrag') store.setBest(g.h.id, r.stars); this.save();
+      this.world!.setRain(true, r.leaks); this.raining = true; this.sfx.loop('rain', true); this.sfx.play(r.reached ? 'fanfare' : 'no');
+      const p = this.player!, f = roofOf(g.h); p.roof = false; p.pos = [f.half * 0.75, groundY(g.h, f.half), g.h.D / 2 + 4.6]; p.yaw = 0.35; p.pitch = 0.42;
+      this.open(reportPanel(g, r, () => { this.endRain(); this.showMenu(); }, () => { this.closeModal(); this.hud.toast('Undichte Stellen sind blau markiert. N startet die Abnahme erneut.'); }));
+    }, () => this.closeModal()));
+  }
+  private endRain(): void { if (!this.raining) return; this.raining = false; this.world!.setRain(false); this.sfx.loop('rain', false); }
+  private planner(): void {
+    const g = this.game!;
+    if (g.st.mode !== 'frei' && tasks(g.h, g.st, 'mass').some((t) => !t.have)) { this.hud.toast('Erst das Aufmaß fertig machen: Es fehlen noch Messpunkte.', 'bad'); return; }
+    this.open(openPlanner(g.h, g.st, (p) => { g.snap(); g.st.plan = p; g.onChange(); this.save(); this.closeModal(); this.hud.toast('Bauplan übernommen', 'good'); }, () => this.closeModal()));
+  }
+
+  // --- Eingabe ---
+  private grab(): void {
+    this.canvas.focus({ preventScroll: true });
+    try { const r = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined; r?.catch?.(() => { this.free = true; }); } catch { this.free = true; }
+  }
+  private events(): void {
+    addEventListener('resize', () => this.resize());
+    new ResizeObserver(() => this.resize()).observe(this.root);
+    document.addEventListener('pointerlockchange', () => { const was = this.locked; this.locked = document.pointerLockElement === this.canvas; if (this.locked && (this.modal || this.menuEl)) { document.exitPointerLock(); return; } if (this.locked) this.free = false; else if (was && !this.modal && !this.menuEl) { if (this.flex?.active) this.stopFlex(); this.pause(); } });
+    document.addEventListener('pointerlockerror', () => { this.free = true; });
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    addEventListener('mousemove', (e) => {
+      if (!this.playing() || (!this.locked && !this.free)) return;
+      if (this.flex?.active) { this.flex.move(e.movementX, e.movementY); return; }
+      this.look(e.movementX, e.movementY);
+      this.edgeX = this.free ? Math.max(-1, Math.min(1, (e.clientX / innerWidth - 0.5) * 2)) : 0; this.edgeY = this.free ? (e.clientY / innerHeight - 0.5) * 2 : 0;
+    });
+    this.canvas.addEventListener('mousedown', (e) => {
+      if (!this.playing()) return; this.sfx.unlock();
+      if (!this.locked && !this.free) { this.grab(); return; }
+      if (e.button === 0) { this.down = true; if (!this.flex?.active) this.primaryDown(); }
+      if (e.button === 2) { if (this.flex?.active) this.stopFlex(); else this.secondary(); }
+    });
+    addEventListener('mouseup', (e) => { if (e.button === 0) { this.down = false; this.primaryUp(); } });
+    this.canvas.addEventListener('wheel', (e) => { e.preventDefault(); if (this.playing()) this.wheel(e.deltaY < 0 ? 1 : -1, e.shiftKey); }, { passive: false });
+    addEventListener('blur', () => { this.keys.clear(); this.down = false; this.primaryUp(); });
+    addEventListener('keyup', (e) => this.keys.delete(e.code));
+    addEventListener('keydown', (e) => {
+      if (e.code === 'Escape' && this.modal && this.game) { this.endRain(); this.closeModal(); return; }
+      if (!this.playing() || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (['ArrowUp', 'ArrowDown', 'Space', 'Tab'].includes(e.code)) e.preventDefault();
+      this.keys.add(e.code); if (e.repeat && !e.code.startsWith('Arrow')) return;
+      this.key(e.key.toLowerCase(), e.code, e.shiftKey);
+    });
+    addEventListener('beforeunload', () => this.save());
+  }
+  private edgeX = 0; private edgeY = 0;
+  private playing(): boolean { return !!this.game && !this.modal && !this.menuEl; }
+  look(dx: number, dy: number): void { const p = this.player!, s = 0.0021 * this.settings.sens; p.yaw -= dx * s; p.pitch = Math.max(-1.5, Math.min(1.45, p.pitch - dy * s)); }
+  private key(k: string, code: string, shift: boolean): void {
+    const g = this.game!;
+    if (this.flex?.active) { if (k === 'e' || code === 'Escape' || k === 'r') this.stopFlex(); return; }
+    if (code.startsWith('Digit')) { const n = (+code.slice(5) + 9) % 10, i = BELTS[this.gw][n]; if (i) this.setTool(i); return; }
+    switch (k) {
+      case 'e': this.use(); break;
+      case 'f': this.depot(); break;
+      case 'x': this.suggest(); break;
+      case 'r': this.say(g.flip()); break;
+      case 'g': this.layDown(); break;
+      case 'h': g.st.ppe = !g.st.ppe; this.sfx.play('cloth'); this.hud.toast(g.st.ppe ? 'Schutzbrille, Gehörschutz und Staubmaske angelegt' : 'Schutzausrüstung abgelegt', g.st.ppe ? 'good' : ''); break;
+      case 'b': this.planner(); break;
+      case 'p': this.overlay = !this.overlay; this.dirty = true; this.hud.toast(this.overlay ? 'Planvorschau an' : 'Planvorschau aus'); break;
+      case 't': { const o: Phase[] = ['geruest', 'haken', 'schienen', 'module', 'elektrik', 'abbau']; this.setGw(o[(o.indexOf(this.gw) + 1) % o.length]); break; }
+      case 'z': this.say(g.undo()); break;
+      case 'n': this.finish(); break;
+      case 'arrowup': this.wheel(1, shift, true); break;
+      case 'arrowdown': this.wheel(-1, shift, true); break;
+      case 'escape': this.pause(); break;
+      default: break;
+    }
+  }
+  say(r: Result): void { this.sfx.play(r.sound); if (r.msg) this.hud.toast(r.msg, r.ok ? '' : 'bad'); }
+  setTool(i: Item): void { if (this.tool !== i) { this.tool = i; this.hold = null; this.vmKey = ''; if (i === 'rail') this.cut = STOCK; } }
+  setGw(p: Phase): void { this.gw = p; if (!BELTS[p].includes(this.tool)) this.setTool(BELTS[p][0]); this.dirty = true; }
+
+  private wheel(d: number, fast: boolean, adjustOnly = false): void {
+    const g = this.game!, t = this.target;
+    if (this.tool === 'level' && t?.k === 'part') { g.turnSpindle(t.p, d * (fast ? 0.05 : 0.01)); this.sfx.play('tick'); return; }
+    if (this.tool === 'rail') { this.cut = Math.round(Math.max(0.4, Math.min(STOCK, this.cut + d * (fast ? 0.25 : 0.02))) * 100) / 100; this.dirty = true; return; }
+    if (this.tool === 'cord' && t?.k === 'part') { const r = g.alignLine(t.p.line!, d); if (!r.ok) this.say(r); else this.sfx.play('tick'); return; }
+    if (adjustOnly) return;
+    const b = BELTS[this.gw]; this.setTool(b[(b.indexOf(this.tool) - d + b.length) % b.length]);
+  }
+  private suggest(): void {
+    const g = this.game!, ph = phaseOf(g.h, g.st); if (ph !== this.gw) this.setGw(ph);
+    let i: Item | undefined;
+    if (ph === 'haken') i = this.nextHookTool();
+    else {
+      const l = tasks(g.h, g.st, ph), k = l.findIndex((t) => t.have < t.need); i = k < 0 ? undefined : NEXT[ph]?.[k];
+      if (ph === 'geruest' && i === 'deck' && l[7].have < l[7].need) i = 'hatch';
+      if (i === 'holder') i = slots(g.h, g.st, 'holder').some((s) => !s.err) ? 'holder' : slots(g.h, g.st, 'ring').some((s) => !s.err) ? 'ring' : 'hammer';
+      if (ph === 'module' && i === 'midc' && !slots(g.h, g.st, 'midc').some((s) => !s.err)) i = 'endc';
+    }
+    if (i) this.setTool(i); else this.hud.toast(ph === 'elektrik' ? 'Weiter geht es am Zählerschrank (E).' : 'Hier ist gerade kein Teil nötig.');
+  }
+  private nextHookTool(): Item {
+    const g = this.game!, st = g.st, near = this.nearHook();
+    if (st.hand) return near ? 'flex' : 'hand';
+    if (near) { if (hookGap(near) < 4) return 'shim'; if (parts(st, 'screw').filter((s) => s.key.startsWith(`screw:${near.key.slice(5)}:`) && (s.tight ?? 0) >= 1).length < 2) return 'driver'; return 'hand'; }
+    return Object.entries(st.tiles).some(([k, t]) => t.out && !st.parts[`hook:${k}`]) ? 'hook' : 'hand';
+  }
+  /** Der nächstgelegene Haken, dessen Pfanne noch fehlt */
+  private nearHook(): Part | null {
+    const st = this.game!.st, p = this.player!.pos; let b: Part | null = null, bd = 3;
+    for (const h of parts(st, 'hook')) { const k = hookPos(h); if (!st.tiles[tileKey(k.side, k.c, k.r)]?.out) continue; const d = dist(h.p, p); if (d < bd) { bd = d; b = h; } }
+    return b;
+  }
+  private depotAt(): 'depot' | 'lift' | null {
+    const g = this.game!, p = this.player!.pos;
+    if (!this.player!.roof && Math.abs(p[1] - this.world!.depot[1]) < 1 && Math.abs(p[2] - this.world!.depot[2]) < 2.6 && p[0] > -5.6 && p[0] < 4.4) return 'depot';
+    return this.world!.lifts(g.st).some((l) => dist(l.p, p) < 3.4 && Math.abs(l.p[1] - p[1]) < 2.4) ? 'lift' : null;
+  }
+  private depot(): void {
+    const w = this.depotAt(); if (!w) { this.hud.toast(this.game!.st.wasReleased ? 'Zu weit weg. Geh zum Lagerplatz oder zum Materialaufzug am linken Gerüstende.' : 'Zu weit weg. Der Lagerplatz ist vor dem Haus.', 'bad'); return; }
+    this.open(depotPanel(this.game!, this.gw === 'mass' || this.gw === 'plan' ? 'geruest' : this.gw, w === 'lift', (r) => { this.sfx.play(r.sound); if (!r.ok && r.msg) this.hud.toast(r.msg, 'bad'); }, () => this.closeModal()));
+  }
+  private nearCabinet(): boolean { const e = eDist(this.game!.h, this.game!.st), p = this.player!.pos; return !this.player!.roof && Math.hypot(p[0] - e.cab[0], p[2] + 0.1) < 2.8 && p[1] < 1; }
+  private use(): void {
+    const g = this.game!, c = this.player!.climbs(g.st);
+    if (this.nearCabinet() && !c) { this.open(electricPanel(g, (r) => this.say(r), () => this.closeModal())); return; }
+    if (!c) return;
+    if (c.block) { this.hud.toast(c.block, 'bad'); this.sfx.play('no'); return; }
+    this.player!.go(c); this.sfx.play('clank');
+  }
+  private layDown(): void {
+    const g = this.game!; if (!g.st.hand) { this.hud.toast('Du hast keine Pfanne in der Hand.', 'bad'); return; }
+    const [o, d] = this.ray(), hit = this.player!.roof ? roofHit(g.h, o, d, REACH, 0.12) : null, p = this.player!.pos;
+    if (this.player!.roof && !hit) { this.hud.toast('Schau auf die Dachfläche, um die Pfanne abzulegen.', 'bad'); return; }
+    this.say(hit ? g.layTile(hit.p, hit.side, hit.u, hit.v) : g.layTile([p[0] - Math.sin(this.player!.yaw) * 0.6, p[1], p[2] - Math.cos(this.player!.yaw) * 0.6], null, 0, 0));
+  }
+
+  // --- Zielen ---
+  private ray(): [V3, V3] { const d = new THREE.Vector3(0, 0, -1).applyQuaternion(this.cam.quaternion); return [this.player!.eye(), [d.x, d.y, d.z]]; }
+  private slotsOf(i: Item): Slot[] { const k = `${i}:${i === 'rail' ? this.cut : ''}`; let s = this.slotCache.get(k); if (!s) { s = slots(this.game!.h, this.game!.st, i, this.cut); this.slotCache.set(k, s); } return s; }
+  private aim(): void {
+    const g = this.game!, st = g.st, [o, d] = this.ray(), i = this.tool, S = (s: Slot | null): Target => (s ? { k: 'slot', s } : null), P = (p: Part | null): Target => (p ? { k: 'part', p } : null);
+    let t: Target = null;
+    const hit = roofHit(g.h, o, d, REACH);
+    switch (i) {
+      case 'tape': { const m = measurePoints(g.h).filter((x) => !st.measured.includes(x.key)).map((x) => ({ ...x, a: x.p, b: x.p, r: 0.6, item: 'tape' as Item, q: [0, 0, 0, 1] as Slot['q'] })); const p = pick(m as unknown as Slot[], o, d, 60); t = p ? { k: 'measure', m: p as unknown as MeasurePoint } : null; break; }
+      case 'hand': {
+        const l = st.laid.filter((x) => !x.slide).map((x) => { const p = x.side ? toWorld(g.h, x.side, x.u, x.v, 0.15) : x.p; return { x, s: { key: String(x.id), item: 'tile', p, q: [0, 0, 0, 1], a: p, b: p, r: 0.24 } as Slot }; });
+        const open = hit && st.tiles[tileKey(hit.side, hit.c, hit.r)]?.out;
+        if (this.gw === 'abbau') { t = P(pick(Object.values(st.parts).filter((p) => SCAFFOLD.includes(p.item) && p.item !== 'sign'), o, d)); break; }
+        if (st.hand) t = hit && open ? { k: 'open', hit } : { k: 'lay', hit: this.player!.roof ? hit : null, p: this.player!.pos };
+        else { const a = pick(l.map((x) => x.s), o, d); if (a) t = { k: 'laid', t: l.find((x) => x.s === a)!.x }; else if (hit && !open) t = { k: 'tile', hit }; }
+        break;
+      }
+      case 'chalk': case 'flex': case 'tile': t = null; if (i === 'chalk' && !st.hand && hit) t = { k: 'tile', hit }; break;
+      case 'level': t = P(pick(parts(st, 'spindle'), o, d, REACH, 1.3)); break;
+      case 'hammer': t = S(pick(this.slotsOf('hole'), o, d)); break;
+      case 'driver': {
+        const loose = parts(st, 'screw').filter((s) => (s.tight ?? 0) < 1 && st.tiles[s.key.split(':').slice(1, 4).join(':')]?.out), a = pick([...loose, ...this.slotsOf('screw')], o, d, REACH, 1.5);
+        t = a ? (a.key in st.parts ? P(a as Part) : S(a)) : null; break;
+      }
+      case 'wrench': { const l = [...parts(st, 'tbolt'), ...parts(st, 'endc'), ...parts(st, 'midc')], under = l.filter((p) => (p.nm ?? 0) < torqueRange(p.item)[0]), a = pick([...under, ...this.slotsOf('tbolt')], o, d) ?? pick(l, o, d); t = a ? (a.key in st.parts ? P(a as Part) : S(a)) : null; break; }
+      case 'cord': t = P(pick(parts(st, 'rail'), o, d)); break;
+      case 'meter': t = P(pick(parts(st, 'plug'), o, d)); break;
+      case 'crimp': t = S(pick(this.slotsOf('mc4'), o, d)); break;
+      case 'hook': t = hit ? S(hookSlot(g.h, st, hit)) : null; break;
+      case 'vent': t = hit ? S(ventSlot(g.h, st, hit)) : null; break;
+      default: t = S(pick(this.slotsOf(i), o, d));
+    }
+    this.target = t; this.label();
+    // Vorschau
+    let gh: Slot | null = null;
+    if (t?.k === 'slot' && !['screw', 'hole', 'shim', 'mc4', 'plug'].includes(t.s.item)) gh = t.s;
+    if (t?.k === 'slot' && ['mc4', 'plug'].includes(t.s.item)) gh = t.s;
+    if (t?.k === 'part' && this.gw === 'abbau' && this.tool === 'hand') gh = { ...t.p, err: 'x' };
+    this.pr!.setGhost(gh);
+  }
+  private label(): void {
+    const g = this.game!, st = g.st, t = this.target; let s: '' | 'hit' | 'err' = '', h = '';
+    const use = USES[this.tool];
+    if (t?.k === 'slot') {
+      s = t.s.err ? 'err' : 'hit'; h = t.s.err ? `<span class="err">${t.s.err}</span>` : ITEMS[t.s.item].name;
+      if (t.s.item === 'rail') { const ln = planLines(g.h, st).find((x) => x.id === t.s.line)!, from = t.s.p[0] - t.s.len! / 2, end = from + t.s.len!, hk = hooksUnder(st, t.s.side!, ln.row, end - 0.08, end + 0.08).length; h = `${t.s.err ? h : `Schiene, Länge ${de(t.s.len!)} m`}<small>${key('↑')} ${key('↓')} oder Mausrad: ablängen. Bis Strangende fehlen ${de(ln.u1 - from)} m.${hk && end < ln.u1 - 0.03 ? ' Der Stoß läge genau auf einem Haken.' : ''}</small>`; }
+      if (t.s.item === 'shim') { const k = st.parts[t.s.key]; h = `Luft zwischen Bügel und Ziegel: ${hookGap(k)} mm<small>Klick legt ein Plättchen unter, Rechtsklick nimmt eins weg</small>`; }
+      if (t.s.item === 'hook' && !t.s.err) { const on = rafters(g.h, t.s.side!).some((r) => Math.abs(r - t.s.p[0]) < 0.009); h = `Dachhaken<small>${on ? 'mittig auf dem Sparren' : 'nicht mittig auf dem Sparren'}</small>`; }
+      if (t.s.item === 'sign' && !t.s.err) h = 'Kontrollgang machen und freigeben';
+      if (['plug', 'hole', 'bracket', 'mc4', 'screw', 'tbolt'].includes(t.s.item) && !t.s.err) h += '<small>gedrückt halten</small>';
+      if (use && !t.s.err && g.count(use) < 1) { s = 'err'; h = `<span class="err">${ITEMS[use].name}: nichts mehr dabei</span>`; }
+    } else if (t?.k === 'part') {
+      s = 'hit'; const p = t.p; h = ITEMS[p.item].name;
+      if (this.tool === 'meter') { const i = p.h!, v = voltageAt(st, p.side!, i); h = `${de(v, 1)} V<small>vom Stringanfang bis Modul ${i + 2}${v === 0 ? '. Weiter vorne im String ist eine Verbindung offen' : ''}</small>`; }
+      if (p.item === 'tbolt' || p.item === 'endc' || p.item === 'midc') { const [a, b] = torqueRange(p.item); h += `<small>${de(p.nm ?? 0, 0)} Nm, Soll ${a} bis ${Math.floor(b)} Nm${(p.nm ?? 0) >= a ? ((p.nm ?? 0) > b + 2 ? '. Überdreht, mit Rechtsklick lösen' : '. Fest') : ''}</small>`; }
+      if (p.item === 'screw') h += '<small>gedrückt halten bis zum Anschlag</small>';
+      if (this.gw === 'abbau' && this.tool === 'hand') h += '<small>Klick: abbauen</small>';
+    } else if (t?.k === 'tile') { s = 'hit'; h = this.tool === 'chalk' ? 'Pfanne markieren' : 'Dachpfanne herausnehmen'; if (this.tool === 'hand' && this.overlay && st.plan.sides[t.hit.side]) { const pl = this.plannedAt(t.hit); if (pl) h += '<small>geplanter Haken</small>'; } }
+    else if (t?.k === 'open') { s = 'hit'; const n = g.notch(t.hit.side, t.hit.c, t.hit.r, st.hand!.cut); h = `Pfanne einsetzen<small>${st.hand!.flipped ? 'Erst mit R zurückdrehen' : n.need ? (n.done < 0.9 ? `Nase stößt an den Haken, Ausschnitt ${Math.round(n.done * 100)} %` : 'Ausschnitt passt') : ''}</small>`; if (st.hand!.flipped) s = 'err'; }
+    else if (t?.k === 'lay') { s = ''; h = `Pfanne in der Hand<small>${key('R')} umdrehen, ${key('G')} ablegen</small>`; }
+    else if (t?.k === 'laid') { s = 'hit'; h = 'Pfanne aufnehmen'; }
+    else if (t?.k === 'measure') { s = 'hit'; h = `${t.m.label} messen`; }
+    else if (this.tool === 'flex' || this.tool === 'chalk') { if (!st.hand) h = 'Nimm erst eine Dachpfanne in die Hand.'; else if (!st.hand.flipped) h = `Pfanne mit ${key('R')} umdrehen`; else { s = 'hit'; h = this.tool === 'flex' ? 'Klick: Nase ausschleifen' : 'Klick: Schnittlinie anzeichnen'; } }
+    else if (this.tool === 'tile') h = 'Klick: Ersatzpfanne in die Hand nehmen';
+    const c = this.player!.climbs(st), dep = this.depotAt(), extra: string[] = [];
+    if (c) extra.push(`${key('E')} ${c.label}`); else if (this.nearCabinet()) extra.push(`${key('E')} Zählerschrank und Wechselrichter`);
+    if (dep) extra.push(`${key('F')} ${dep === 'depot' ? 'Lagerplatz' : 'Materialaufzug'}`);
+    this.hud.aimAt(s, `${h}${extra.length ? `<div style="margin-top:6px">${extra.join(' &nbsp; ')}</div>` : ''}`);
+  }
+  private plannedAt(h: RoofHit): boolean { const g = this.game!, sp = g.st.plan.sides[h.side]; if (!sp) return false; const f = roofOf(g.h); return lines(g.h, h.side, sp).some((l) => l.row === h.r && rafters(g.h, h.side, false).some((u) => u > l.u0 && u < l.u1 && Math.floor((u + f.half) / f.cw) === h.c)); }
+
+  // --- Handeln ---
+  private primaryDown(): void {
+    const g = this.game!, st = g.st, t = this.target; this.aim(); this.kick = 1;
+    if (this.tool === 'flex') { this.startFlex(); return; }
+    if (this.tool === 'tile') { this.say(g.spareTile()); return; }
+    if (this.tool === 'chalk') {
+      if (st.hand) { if (!st.hand.flipped) { this.hud.toast('Dreh die Pfanne erst um (R).', 'bad'); return; } const n = this.nearHook(); if (!n) { this.hud.toast('Hier ist kein Haken offen, an dem du Maß nehmen kannst.', 'bad'); return; } const k = hookPos(n), a = g.nextArm(n.p[0], k.r * roofOf(g.h).cl, k.side); st.hand.chalk = a?.arm ?? null; g.onChange(); this.sfx.play('tick'); this.hud.toast('Ausschnitt angezeichnet: Hakenbreite plus Luft', 'good'); }
+      else if (t?.k === 'tile') { const k = tileKey(t.hit.side, t.hit.c, t.hit.r); st.tiles[k] = { ...st.tiles[k], mark: !st.tiles[k]?.mark }; g.onChange(); this.sfx.play('tick'); }
+      return;
+    }
+    if (!t) { this.sfx.play('no'); return; }
+    if (t.k === 'measure') this.say(g.measure(t.m.key));
+    else if (t.k === 'tile') this.say(g.takeTile(t.hit.side, t.hit.c, t.hit.r));
+    else if (t.k === 'laid') this.say(g.pickLaid(t.t.id));
+    else if (t.k === 'open') this.say(g.insertTile(t.hit.side, t.hit.c, t.hit.r));
+    else if (t.k === 'lay') this.hud.toast('Ziel auf eine offene Stelle oder leg die Pfanne mit G ab.');
+    else if (t.k === 'part') { if (this.gw === 'abbau' && this.tool === 'hand') this.say(g.remove(t.p)); else if (this.tool === 'driver' || this.tool === 'wrench') this.hold = { t: 0, p: t.p }; }
+    else if (t.k === 'slot') {
+      const s = t.s;
+      if (s.err) { this.say({ ok: false, msg: s.err, sound: 'no' }); return; }
+      if (s.item === 'sign') { const r = g.release(s.side!, s); this.say(r.r); if (r.issues.length) { this.markIssues(r.issues.flatMap((i) => (i.p ? [i.p] : []))); this.issueSheet(r.issues.map((i) => i.text)); } else this.markIssues([]); return; }
+      if (s.item === 'shim') { this.say(g.addShim(s.key, 1)); return; }
+      if (['hole', 'bracket', 'mc4', 'plug'].includes(s.item)) { this.hold = { t: 0, s }; return; }
+      if (s.item === 'screw' || s.item === 'tbolt') { const r = g.place(s); if (!r.ok) { this.say(r); return; } this.sfx.play(r.sound); this.hold = { t: 0, p: st.parts[s.key] }; return; }
+      this.say(g.place(s));
+    }
+  }
+  private primaryHold(dt: number): void {
+    const h = this.hold, g = this.game!; if (!h) return; h.t += dt;
+    if (h.p) {
+      if (h.p.item === 'screw') { if (g.drive(h.p, dt)) this.sfx.loop('drill', true); else { this.sfx.loop('drill', false); if (!h.warned) { h.warned = true; this.sfx.play('click'); if (!screwInRafter(g.h, g.st, h.p)) this.hud.toast('Die Schraube findet kaum Halt im Holz.', 'bad'); } } }
+      else { const [a] = torqueRange(h.p.item), b = h.p.nm ?? 0; g.torque(h.p, dt); this.sfx.loop('ratchet', true); if (b < a + 0.6 && h.p.nm! >= a + 0.6) this.sfx.play('torque'); }
+      return;
+    }
+    const s = h.s!, need = { hole: 1.2, bracket: 1.4, mc4: 0.8, plug: 0.55 }[s.item as 'hole'] ?? 1;
+    this.sfx.loop('hammer', s.item === 'hole' || s.item === 'bracket');
+    if (h.t >= need) { this.hold = null; this.sfx.loop('hammer', false); this.say(g.place(s)); }
+  }
+  private primaryUp(): void {
+    const h = this.hold; this.hold = null; this.sfx.loop('hammer', false); this.sfx.loop('drill', false); this.sfx.loop('ratchet', false);
+    if (!h || !this.game) return;
+    if (h.s?.item === 'plug' && h.t > 0.06) { this.say(this.game.place(h.s, { loose: true })); this.hud.toast('Der Stecker sitzt, aber es hat nicht geklickt.'); }
+    if (h.p && h.p.item !== 'screw') { const [a, b] = torqueRange(h.p.item), n = h.p.nm ?? 0; this.hud.toast(`${de(n, 0)} Nm${n < a ? ', noch zu locker' : n > b + (h.p.item === 'tbolt' ? 2 : 1.5) ? ', überdreht. Mit Rechtsklick lösen' : ', passt'}`, n < a || n > b + 2 ? 'bad' : 'good'); }
+  }
+  private secondary(): void {
+    const g = this.game!, st = g.st, [o, d] = this.ray();
+    if (this.tool === 'shim' && this.target?.k === 'slot') { this.say(g.addShim(this.target.s.key, -1)); return; }
+    let allow: Item[] = BELTS[this.gw].flatMap((i) => (USES[i] ? [i, USES[i]!] : [i]));
+    if (this.tool === 'driver') allow = ['screw']; else if (this.tool === 'wrench') allow = ['tbolt', 'endc', 'midc'];
+    else if (ITEMS[this.tool].tool !== true) allow = [this.tool]; else if (this.gw === 'abbau') allow = SCAFFOLD; else if (this.tool === 'hand') allow = [...allow, 'vent', 'dc'];
+    const l = Object.values(st.parts).filter((p) => allow.includes(p.item) && (p.item !== 'screw' || st.tiles[p.key.split(':').slice(1, 4).join(':')]?.out));
+    const p = pick(l, o, d, REACH, p0(this.tool)); if (!p) { this.hud.toast('Hier ist nichts zum Ausbauen in Reichweite.'); return; }
+    this.say(g.remove(p));
+  }
+  private issueSheet(l: string[]): void { const s = el('div', 'sheet rep'); s.append(el('h2', '', 'Kontrollgang: keine Freigabe'), el('p', '', 'Diese Mängel musst du beheben. Die Stellen sind am Gerüst rot markiert.')); const u = el('ul', 'iss'); for (const t of l) u.append(el('li', '', t)); s.append(u, btn('Zurück ans Gerüst', () => this.closeModal(), 'main')); this.open(s); }
+  private markIssues(ps: V3[]): void { this.issueMarks.clear(); for (const p of ps) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), new THREE.MeshBasicMaterial({ color: '#ff4a36', transparent: true, opacity: 0.8, depthTest: false })); m.position.set(...p); m.renderOrder = 8; this.issueMarks.add(m); } }
+
+  private startFlex(): void {
+    const g = this.game!, h = g.st.hand;
+    if (!h) { this.hud.toast('Nimm erst eine Dachpfanne in die Hand.', 'bad'); return; }
+    if (!h.flipped) { this.hud.toast('Dreh die Pfanne erst um (R). Die Nase sitzt auf der Unterseite.', 'bad'); return; }
+    const n = this.nearHook(); this.flexArm = null;
+    if (n) { const k = hookPos(n); this.flexArm = g.nextArm(n.p[0], k.r * roofOf(g.h).cl, k.side)?.arm ?? null; }
+    if (!g.st.ppe) { g.st.stats.noPpe++; this.hud.toast('Du flext ohne Schutzausrüstung! (H legt sie an)', 'bad'); }
+    this.flex!.start(g); this.sfx.loop('flex', true); this.down = false;
+  }
+  private stopFlex(): void { if (!this.flex?.active) return; this.flex.stop(); this.sfx.loop('flex', false); this.sfx.loop('grind', false); this.dirty = true; }
+
+  // --- Darstellung ---
+  private refresh(): void {
+    const g = this.game!; this.slotCache.clear(); this.pr!.sync(g.st.parts, g.st.lines); this.world!.sync(g.st); this.player!.refresh(g.st); this.drawOverlay(); this.dirty = false;
+    const ph = phaseOf(g.h, g.st);
+    if (ph !== this.lastPhase) { const fwd = PHASES.indexOf(ph) > PHASES.indexOf(this.lastPhase); if (fwd) { this.hud.toast({ plan: 'Aufmaß fertig. Öffne mit B den Bauplan.', geruest: 'Der Plan steht. Jetzt das Gerüst.', haken: 'Weiter mit den Dachhaken.', schienen: 'Alle Haken sitzen. Weiter mit den Schienen.', module: 'Die Unterkonstruktion steht. Jetzt die Module.', elektrik: 'Alle Module liegen. Weiter mit der Elektrik an der Giebelwand.', abbau: 'Die Anlage läuft. Jetzt das Gerüst abbauen.', abnahme: 'Alles fertig. Mit N startest du die Abnahme.', mass: '' }[ph], 'good'); this.setGw(ph); } else if (this.gw === this.lastPhase) this.setGw(ph); this.lastPhase = ph; this.save(); }
+  }
+  private drawOverlay(): void {
+    const g = this.game!, st = g.st; this.ov.clear(); this.ov.visible = this.overlay && !this.menuEl; if (!st.plan.done) return;
+    const pts: number[] = [], hp: number[] = [], L = (a: V3, b: V3, t = pts) => t.push(...a, ...b);
+    const mk: number[] = []; for (const [k, t] of Object.entries(st.tiles)) if (t.mark && !t.out) { const [s, c, r] = k.split(':'), f = roofOf(g.h), u = -f.half + (+c + 0.5) * f.cw, v = (+r + 0.5) * f.cl; for (const e of [-1, 1]) L(toWorld(g.h, s as Side, u - 0.07, v - 0.07 * e, 0.12), toWorld(g.h, s as Side, u + 0.07, v + 0.07 * e, 0.12), mk); }
+    for (const side of g.h.sides) {
+      const sp = st.plan.sides[side]; if (!sp) continue; const W = (u: number, v: number, n = 0.13) => toWorld(g.h, side, u, v, n);
+      if (this.gw !== 'elektrik' && this.gw !== 'abbau' && this.gw !== 'abnahme') for (const c of cells(sp)) { if (st.parts[`module:${side}:${c.r}.${c.c}`]) continue; L(W(c.u0, c.v0), W(c.u1, c.v0)); L(W(c.u1, c.v0), W(c.u1, c.v1)); L(W(c.u1, c.v1), W(c.u0, c.v1)); L(W(c.u0, c.v1), W(c.u0, c.v0)); }
+      if (this.gw === 'haken' || this.gw === 'geruest') { const f = roofOf(g.h); for (const l of lines(g.h, side, sp)) rafters(g.h, side, false).forEach((u, ri) => { if (u < l.u0 + 0.04 || u > l.u1 - 0.04 || sp.noHook.includes(`${l.r * 2 + l.k}:${ri}`)) return; if (parts(st, 'hook', side).some((h) => hookPos(h).r === l.row && Math.abs(h.p[0] - u) < 0.3)) return; const v = (l.row + 0.5) * f.cl; for (const s of [-1, 1]) L(W(u - 0.09, v - 0.09 * s, 0.14), W(u + 0.09, v + 0.09 * s, 0.14), hp); }); }
+    }
+    if (this.gw === 'geruest' && !st.released) for (const sc of scaffolds(g.h, st)) { const s = sc.side === 'S' ? 1 : -1; for (const d of [sc.inner, sc.outer]) for (let b = 0; b < sc.bays; b++) L([sc.x[b], groundY(g.h, sc.x[b]) + 0.03, s * d], [sc.x[b + 1], groundY(g.h, sc.x[b + 1]) + 0.03, s * d]); for (const x of sc.x) L([x, groundY(g.h, x) + 0.03, s * sc.inner], [x, groundY(g.h, x) + 0.03, s * sc.outer]); }
+    const add = (a: number[], c: string) => { if (!a.length) return; const q = new THREE.BufferGeometry(); q.setAttribute('position', new THREE.Float32BufferAttribute(a, 3)); const m = new THREE.LineSegments(q, new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.95 })); this.ov.add(m); };
+    add(pts, '#ffd45e');
+    const strip = (a: number[], c: string) => {
+      if (!a.length) return; const m = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.016, 0.016), new THREE.MeshBasicMaterial({ color: c }), a.length / 6), A = new THREE.Vector3(), B = new THREE.Vector3(), X = new THREE.Vector3(1, 0, 0), M = new THREE.Matrix4();
+      for (let i = 0; i < a.length / 6; i++) { A.fromArray(a, i * 6); B.fromArray(a, i * 6 + 3); const d = B.clone().sub(A), n = d.length(); m.setMatrixAt(i, M.compose(A.add(B).multiplyScalar(0.5), new THREE.Quaternion().setFromUnitVectors(X, d.normalize()), new THREE.Vector3(n, 1, 1))); }
+      m.frustumCulled = false; this.ov.add(m);
+    };
+    strip(hp, '#3dff8f'); strip(mk, '#ffffff');
+  }
+  private mpMarks: THREE.Group | null = null;
+  private measureMarks(): void {
+    const g = this.game!, need = this.gw === 'mass';
+    if (this.mpMarks) { this.mpMarks.removeFromParent(); this.mpMarks = null; }
+    if (!need) return;
+    this.mpMarks = new THREE.Group();
+    for (const m of measurePoints(g.h)) if (!g.st.measured.includes(m.key)) { const s = new THREE.Mesh(new THREE.SphereGeometry(0.1, 14, 10), new THREE.MeshBasicMaterial({ color: '#ff4a36', depthTest: false, transparent: true, opacity: 0.85 })); s.position.set(...m.p); s.renderOrder = 7; const r = 0.75 + Math.hypot(m.p[0] - this.player!.pos[0], m.p[2] - this.player!.pos[2]) * 0.06; s.scale.setScalar(r); this.mpMarks.add(s); }
+    this.world!.scene.add(this.mpMarks);
+  }
+  private viewModel(dt: number): void {
+    const st = this.game!.st, k = st.hand ? 'tile' : this.tool;
+    if (this.vmKey !== k) {
+      this.vmKey = k; for (const c of [...this.vm.children]) this.vm.remove(c); this.held = null;
+      if (st.hand) { const m = this.world!.tileMat.clone(); m.color.set(this.game!.h.tile); this.held = new THREE.Mesh(this.world!.heldTileGeo(), m); const gr = new THREE.Group(); this.held.position.set(0, -0.2, 0); gr.add(this.held); this.vm.add(gr); this.flipA = st.hand.flipped ? Math.PI : 0; }
+      else {
+        const t = toolGeo(this.tool); let mesh: THREE.Mesh;
+        if (t) { mesh = new THREE.Mesh(t.build(), vmMat); mesh.rotation.set(0.12, 0.16, 0); if (this.tool === 'meter' || this.tool === 'level' || this.tool === 'sign' || this.tool === 'crimp') mesh.rotation.set(0.1, 0.25, 0); }
+        else { const s = shapeOf(itemGeo(this.tool), this.game!.h.tile); mesh = new THREE.Mesh(s.make(), s.mat); mesh.geometry.computeBoundingSphere(); const r = mesh.geometry.boundingSphere!; const f = Math.min(1, 0.17 / r.radius); mesh.scale.setScalar(f); mesh.position.copy(r.center).multiplyScalar(-f); const gr = new THREE.Group(); gr.rotation.set(0.35, -0.6, 0.15); gr.add(mesh); this.vm.add(gr); return; }
+        this.vm.add(mesh);
+      }
+    }
+    if (this.held && st.hand) { const t = st.hand.flipped ? Math.PI : 0; this.flipA += (t - this.flipA) * Math.min(1, dt * 9); const gr = this.held.parent!; gr.position.set(-0.17, 0.05, -0.12); gr.rotation.set(-0.65, this.flipA + 0.12, 0); }
+    this.kick = Math.max(0, this.kick - dt * 5); const w = this.hold ? 0.002 : 0;
+    this.vm.position.set(0.2 + Math.sin(this.bob) * 0.006 + (Math.random() - 0.5) * w, -0.19 + Math.abs(Math.cos(this.bob)) * 0.006 + (Math.random() - 0.5) * w, -0.42 - Math.sin(this.kick * Math.PI) * 0.05);
+  }
+  private coach(): string {
+    const g = this.game!, st = g.st, ph = phaseOf(g.h, st);
+    if (this.gw !== ph && this.gw !== 'abbau') return 'Du arbeitest gerade an einem anderen Gewerk.';
+    switch (this.gw) {
+      case 'mass': return 'Geh ums Haus und klick die roten Messpunkte mit dem Laser-Maßband an.';
+      case 'plan': return `Öffne mit ${key('B')} den Bauplan und lege Module, Haken und Gerüst fest.`;
+      case 'geruest': return this.depotAt() ? `Mit ${key('F')} Material holen. ${key('X')} wählt das nächste Teil.` : `Die gelben Linien am Boden zeigen den geplanten Stand. ${key('X')} wählt das nächste Teil.`;
+      case 'haken': {
+        if (!this.player!.roof) return st.released ? 'Steig über den Durchstieg aufs Gerüst und mit E aufs Dach.' : 'Das Gerüst braucht eine gültige Freigabe.';
+        const n = this.nearHook();
+        if (st.hand) { if (!n) return `Leg die Pfanne mit ${key('G')} ab und setz den Haken.`; const k = hookPos(n), c = g.notch(k.side, k.c, k.r, st.hand.cut); if (c.done >= 0.9) return st.hand.flipped ? `Ausschnitt fertig. Mit ${key('R')} zurückdrehen.` : 'Hände wählen und die Pfanne einsetzen.'; return st.hand.flipped ? 'Mit der Kreide anzeichnen, dann mit der Flex die Nase ausschleifen.' : `Pfanne mit ${key('R')} umdrehen.`; }
+        if (n) { const t = this.nextHookTool(); return t === 'shim' ? 'Zu wenig Luft: Haken mit Plättchen unterfüttern.' : t === 'driver' ? 'Zwei Schrauben setzen, eine oben und eine unten.' : 'Die Pfanne wieder aufnehmen und die Nase anpassen.'; }
+        return Object.values(st.tiles).some((t) => t.out) ? 'Haken in die offene Stelle auf den Sparren setzen.' : 'Nimm an einem grünen Kreuz die Dachpfanne heraus.';
+      }
+      case 'schienen': return 'Schienen von unten nach oben auf die Haken legen, ausrichten, dann festziehen.';
+      case 'module': return 'Module einzeln vom Materialaufzug holen, verbinden und klemmen.';
+      case 'elektrik': return tasks(g.h, st, 'elektrik').slice(0, 6).every((t) => t.have >= t.need) ? `Am Zählerschrank mit ${key('E')} anschließen, messen und einschalten.` : 'Eine Pfanne neben den Modulen gegen die Durchgangspfanne tauschen. Danach zur Giebelwand rechts am Haus.';
+      case 'abbau': return st.power ? 'Von oben nach unten abbauen. Die Anker erst lösen, wenn darüber nichts mehr steht.' : 'Das Gerüst wird noch gebraucht, bis die Anlage läuft.';
+      default: return `Mit ${key('N')} startest du die Abnahme.`;
+    }
+  }
+  private gauge(): string | null {
+    const g = this.game!, t = this.target, h = this.hold;
+    if (h?.p && h.p.item !== 'screw') { const [a, b] = torqueRange(h.p.item), max = h.p.item === 'tbolt' ? 45 : 24, n = h.p.nm ?? 0; return `${de(n, 0)} Nm<div class="bar"><div class="zone" style="left:${(a / max) * 100}%;width:${((b - a) / max) * 100}%"></div><div class="mark" style="left:${Math.min(99, (n / max) * 100)}%"></div></div>`; }
+    if (h?.p) return `Einschraubtiefe<div class="bar"><div class="fill" style="width:${(h.p.tight ?? 0) * 100}%"></div></div>`;
+    if (h?.s) { const need = { hole: 1.2, bracket: 1.4, mc4: 0.8, plug: 0.55 }[h.s.item as 'hole'] ?? 1; return `${{ hole: 'Bohren', bracket: 'Festbohren', mc4: 'Crimpen', plug: 'Zusammenstecken' }[h.s.item as 'hole'] ?? ''}<div class="bar"><div class="fill" style="width:${Math.min(100, (h.t / need) * 100)}%"></div></div>`; }
+    if (this.tool === 'level' && t?.k === 'part') { const d = (t.p.adj ?? 0) - (t.p.need ?? 0), ok = spindleOk(t.p); return `${ok ? 'Im Wasser' : d > 0 ? 'zu hoch, herunterdrehen' : 'zu niedrig, hochdrehen'}<div class="tube"><div class="bub" style="left:${Math.max(7, Math.min(93, 50 + d * 420))}%"></div></div><small>Mausrad oder ${key('↑')} ${key('↓')}, mit Umschalt schneller</small>`; }
+    if (this.tool === 'cord' && t?.k === 'part') { const v = g.st.lines[t.p.line!] ?? 0; return `Abweichung zur Schnur: ${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v)} mm<div class="bar"><div class="zone" style="left:43%;width:14%"></div><div class="mark" style="left:${Math.max(1, Math.min(98, 50 + v * 3.4))}%"></div></div>`; }
+    return null;
+  }
+  frame(): void {
+    const now = performance.now();
+    // Hinter offenen Fenstern reicht eine niedrige Bildrate
+    if (this.modal && !this.raining && now - this.last < 160) return;
+    const dt = Math.min(0.05, (now - this.last) / 1000); this.last = now;
+    const w = this.world; if (!w) return;
+    if (!this.game || this.menuEl) { const a = now / 26000, h = w.h, r = h.D / 2 + 11.5; this.vm.visible = false; this.ov.visible = false; this.pr?.setGhost(null); this.cam.position.set(Math.sin(a) * 6 + 3, 5.4, r); this.cam.lookAt(0, h.wallH * 0.55, 0); w.focus(new THREE.Vector3()); w.tick(dt, this.cam.position); this.renderer.render(w.scene, this.cam); return; }
+    const g = this.game, p = this.player!; this.ov.visible = this.overlay;
+    if (this.playing()) {
+      g.st.time += dt;
+      if (this.free && !this.flex!.active) { const e = (x: number) => (Math.abs(x) > 0.72 ? Math.sign(x) * (Math.abs(x) - 0.72) * 3.6 : 0); this.look(e(this.edgeX) * 640 * dt, e(this.edgeY) * 420 * dt); }
+      const K = this.keys, dx = +K.has('KeyD') - +K.has('KeyA'), dz = +K.has('KeyS') - +K.has('KeyW');
+      if (!this.flex!.active) { p.move(g.st, dx, dz, dt, K.has('ShiftLeft')); if (dx || dz) this.bob += dt * 8; }
+      for (const t of g.st.laid) if (t.slide) { t.slide += dt; t.v -= dt * t.slide * 5; if (t.v < 0) { g.st.laid = g.st.laid.filter((x) => x !== t); g.st.stats.broken++; this.sfx.play('crack'); this.hud.toast('Die Pfanne ist abgerutscht und zerbrochen.', 'bad'); } w.syncLaid(g.st); }
+      this.saveT += dt; if (this.saveT > 12) { this.saveT = 0; this.save(); }
+    }
+    const e = p.eye(); this.cam.position.set(...e); this.cam.rotation.set(p.pitch, p.yaw, 0);
+    this.cam.updateMatrixWorld();
+    if (this.dirty) this.refresh();
+    if (this.flex!.active) {
+      const i = this.flex!.update(g, dt, this.down && this.playing(), this.flexArm); this.sfx.loop('grind', i.cutting);
+      this.hud.crossVisible(false); this.vm.visible = false; this.pr!.setGhost(null);
+      this.hud.aimAt('', ''); this.hud.showGauge(`<div class="two"><div>Ausschnitt ${this.flexArm === null ? '' : `${Math.round(i.done * 100)} %`}<div class="bar"><div class="fill" style="width:${i.done * 100}%;background:var(--ok)"></div></div></div><div>Belastung der Pfanne<div class="bar"><div class="fill" style="width:${i.stress * 100}%;background:${i.stress > 0.6 ? 'var(--bad)' : 'var(--sun)'}"></div></div></div></div><small>${i.done >= 0.9 ? `Fertig. ${key('E')} oder Rechtsklick beendet.` : 'Taste halten und langsam über die Nase ziehen. Nur zwischen den Kreidelinien.'}</small>`);
+      if (i.broken) { this.stopFlex(); this.say(g.breakTile('Die Pfanne ist gebrochen. Ersatz gibt es am Lagerplatz oder Aufzug.')); }
+    } else {
+      this.hud.crossVisible(true); this.vm.visible = true;
+      if (this.playing()) { if (!this.hold) this.aim(); else if (this.down) this.primaryHold(dt); }
+      this.hud.showGauge(this.gauge()); this.viewModel(dt);
+    }
+    this.measureMarks();
+    this.hud.update(g, this.gw, this.tool, this.coach());
+    w.focus(this.cam.position); w.tick(dt, this.cam.position);
+    this.renderer.render(w.scene, this.cam);
+  }
+}
+const vmMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.1 });
+const p0 = (i: Item): number => (i === 'driver' ? 1.5 : 1);
