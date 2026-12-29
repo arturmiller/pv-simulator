@@ -6,7 +6,7 @@ import { planLines, railRange, railsOf, parts, slots, hookSlot, ventSlot } from 
 import type { Item, Phase, Slot } from './types';
 
 /** Baut fehlerfrei bis einschließlich der angegebenen Phase. Für den Übungsmodus und die Tests. */
-export function autobuild(g: Game, upTo: Phase): void {
+export function autobuild(g: Game, upTo: Phase, release = true, from: Phase = 'geruest'): void {
   const { h, st } = g, was = g.creative, cb = g.onChange;
   g.creative = true; g.onChange = () => {};
   const all = (i: Item, filter: (s: Slot) => boolean = () => true) => {
@@ -19,14 +19,14 @@ export function autobuild(g: Game, upTo: Phase): void {
     throw new Error(`Endlosschleife bei ${i}`);
   };
   const order: Phase[] = ['geruest', 'haken', 'schienen', 'module', 'elektrik', 'abbau'];
-  for (const ph of order.slice(0, order.indexOf(upTo) + 1)) {
+  for (const ph of order.slice(order.indexOf(from), order.indexOf(upTo) + 1)) {
     if (ph === 'geruest') {
       all('pad'); all('spindle');
       for (const p of parts(st, 'spindle')) p.adj = p.need;
       all('frame'); all('ledger'); all('diag', (s) => +s.key.split(':')[2] % 5 === 0);
       all('hatch', (s) => s.key.split(':')[2] === '0'); all('deck'); all('post'); all('bolt'); all('guard'); all('toe');
       all('hole'); all('ring'); all('holder'); all('net');
-      for (const s of slots(h, st, 'sign')) { const r = g.release(s.side!, s); if (!r.r.ok) throw new Error(r.r.msg + JSON.stringify(r.issues)); }
+      if (release) for (const s of slots(h, st, 'sign')) { const r = g.release(s.side!, s); if (!r.r.ok) throw new Error(r.r.msg + JSON.stringify(r.issues)); }
     }
     if (ph === 'haken') for (const side of usedSides(h, st)) for (const x of plannedHooks(h, side, st.plan.sides[side]!, true)) setHook(g, side, x.u, x.row);
     if (ph === 'schienen') {

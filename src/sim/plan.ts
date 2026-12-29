@@ -1,5 +1,6 @@
-import { obstacleAt, rafters, roofOf } from './geometry';
+import { colAt, hasTile, obstacleAt, rafters, roofOf } from './geometry';
 import { MODULE_GAP, MODULE_H, MODULE_W } from './houses';
+import { anchorCount, scaffoldOf } from './scaffold';
 import type { House, Item, Plan, Side, SidePlan } from './types';
 
 export const RAIL_IN_ROW = 0.06;
@@ -59,11 +60,13 @@ export const railFits = (h: House, sp: SidePlan, idx: number, row: number): bool
   return idx % 2 === 0 ? v >= b + 0.12 && v <= b + 0.62 : v <= b + MODULE_H - 0.12 && v >= b + MODULE_H - 0.62;
 };
 
+/** Neben Kamin und Gaube fehlen Pfannen, dort lässt sich kein Haken setzen */
+export const hookFits = (h: House, l: Line, u: number): boolean => u >= l.u0 + 0.04 && u <= l.u1 - 0.04 && hasTile(h, l.side, colAt(h, u), l.row);
 export interface PlannedHook { line: Line; ri: number; u: number; row: number }
 export function plannedHooks(h: House, side: Side, sp: SidePlan, real = false): PlannedHook[] {
   const rs = rafters(h, side, real), out: PlannedHook[] = [];
   for (const l of lines(h, side, sp)) rs.forEach((u, ri) => {
-    if (u < l.u0 + 0.04 || u > l.u1 - 0.04) return;
+    if (!hookFits(h, l, u)) return;
     if (!sp.noHook.includes(`${l.r * 2 + l.k}:${ri}`)) out.push({ line: l, ri, u, row: l.row });
   });
   return out;
@@ -107,7 +110,7 @@ export function billOfMaterials(h: House, plan: Plan): [Item, number][] {
     a('pad', 2 * (b + 1)); a('spindle', 2 * (b + 1)); a('frame', (b + 1) * l); a('post', b + 1);
     a('bolt', (b + 1) * (2 * (l - 1) + 1)); a('ledger', b); a('diag', l * Math.ceil(b / 5));
     a('deck', (b - 1) * 2 * l); a('hatch', l); a('guard', (b + 2) * 2 * l); a('toe', (b + 2) * l);
-    const anchors = (Math.ceil((b + 1) / 2) + ((b + 1) % 2 === 0 ? 1 : 0)) * l;
+    const anchors = anchorCount(h, scaffoldOf(h, side, sp)) * l;
     a('ring', anchors); a('holder', anchors); a('net', b);
     const hk = plannedHooks(h, side, sp).length, ls = lines(h, side, sp);
     a('hook', hk); a('screw', hk * 2);

@@ -3,6 +3,7 @@ import { plugsBad, polarity, stringVoltage, usedSides, WIRES } from './electric'
 import { hookGap, measurePoints, spindleOk, torqueRange } from './game';
 import { groundY, rafters, RAFTER_W, roofOf, sgn, tileKey, toWorld } from './geometry';
 import { billOfMaterials, cells, moduleCount, plannedHooks, stringOrder } from './plan';
+import { anchorAxes, scaffoldFaults } from './scaffold';
 import { HOLES, hookPos, hooksUnder, parts, planLines, railCovered, railRange, railsOf, scaffolds, screwsOf } from './slots';
 import type { House, Issue, Item, Part, Phase, Side, State, Task, V3 } from './types';
 
@@ -25,10 +26,7 @@ export function inspectScaffold(h: House, st: State, side: Side): Issue[] {
   const S = (pts: number, text: (n: number) => string): Bucket => ({ cat: 'safety', pts, text });
   const at = (i: number, y: number, d = sc.outer): V3 => [sc.x[i], y, s * d];
   const top = sc.base + m * 2;
-  if (sc.x[0] > -f.half + 0.05 || sc.x[sc.bays] < f.half - 0.05) out.add('span', S(12, () => 'Das Gerüst deckt die Traufe nicht auf ganzer Länge ab'), at(sc.x[0] > -f.half + 0.05 ? 0 : sc.bays, top));
-  if (f.eaveY - top > 1.5) out.add('low', S(15, () => `Der oberste Belag liegt ${(f.eaveY - top).toFixed(2).replace('.', ',')} m unter der Traufe, erlaubt sind 1,50 m`), at(0, top));
-  if (top > f.eaveY + 0.05) out.add('high', S(15, () => 'Der oberste Belag liegt höher als die Traufe'), at(0, top));
-  if (sc.inner - h.D / 2 > 0.3 + 1e-6) out.add('gap', S(12, () => `Abstand zur Wand ${Math.round((sc.inner - h.D / 2) * 100)} cm, erlaubt sind 30 cm`), at(0, sc.base + 2, sc.inner));
+  for (const q of scaffoldFaults(h, side, st.plan.sides[side]!)) out.add(q.id, S(12, () => q.text), q.p);
   sc.x.forEach((x, i) => {
     [sc.inner, sc.outer].forEach((d, o) => {
       const g: V3 = [x, groundY(h, x) + 0.1, s * d];
@@ -65,10 +63,12 @@ export function inspectScaffold(h: House, st: State, side: Side): Issue[] {
     for (let b = 0; b < sc.bays; b++) if (has(`diag:${side}:${b}:${l - 1}`)) dg++;
     if (dg < Math.ceil(sc.bays / 5)) out.add('diag', S(8, (n) => pl(n, 'Diagonale fehlt', 'Diagonalen fehlen')), [xm(0), y - 1, s * sc.outer]);
     // Anker: an beiden Enden und spätestens an jeder zweiten Achse
-    for (let i = 0; i <= sc.bays; i++) {
-      const ok = has(`holder:${side}:${i}:${l}`), end = i === 0 || i === sc.bays;
-      if (!ok && (end || !has(`holder:${side}:${i - 1}:${l}`))) out.add('anchor', S(8, (n) => pl(n, 'Verankerung fehlt', 'Verankerungen fehlen') + ' (nötig an den Enden und an jeder zweiten Achse)'), at(i, y - 0.3, sc.inner));
-    }
+    const ax = anchorAxes(h, sc), first = ax[0], last = ax[ax.length - 1];
+    // An den Enden zählt auch ein Anker an einer weiter außen stehenden Achse
+    const held = (i: number) => sc.x.some((_, j) => (j === i || (i === first && j < i) || (i === last && j > i)) && has(`holder:${side}:${j}:${l}`));
+    ax.forEach((i, n) => {
+      if (!held(i) && (i === first || i === last || !held(ax[n - 1]))) out.add('anchor', S(8, (c) => pl(c, 'Verankerung fehlt', 'Verankerungen fehlen') + ' (nötig an den Enden und an jeder zweiten Achse)'), at(i, y - 0.3, sc.inner));
+    });
   }
   return out.list();
 }

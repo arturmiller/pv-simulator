@@ -4,7 +4,8 @@ import { autobuild } from './sim/auto';
 import { voltageAt } from './sim/electric';
 import { Game, hookGap, measurePoints, newState, spindleOk, torqueRange, type MeasurePoint } from './sim/game';
 import { dist, groundY, rafters, roofOf, tileKey, toWorld } from './sim/geometry';
-import { cells, lines, STOCK } from './sim/plan';
+import { cells, hookFits, lines, STOCK } from './sim/plan';
+import { planFaults, scaffoldFaults } from './sim/scaffold';
 import { phaseOf, report, screwInRafter, tasks } from './sim/rules';
 import { eDist, hookPos, hookSlot, hooksUnder, parts, pick, planLines, REACH, roofHit, scaffolds, slots, ventSlot, type RoofHit } from './sim/slots';
 import type { Item, LaidTile, Part, Phase, Result, Side, Slot, State, V3 } from './sim/types';
@@ -14,7 +15,7 @@ import { Hud } from './ui/hud';
 import { KEYS, menuScreen } from './ui/menu';
 import { btn, de, el, key } from './ui/dom';
 import { depotPanel, electricPanel, finishPanel, reportPanel } from './ui/panels';
-import { openPlanner } from './ui/planner';
+import { extendLabel, openPlanner } from './ui/planner';
 import { Sfx } from './view/audio';
 import { FlexView } from './view/flexview';
 import { PartRenderer, itemGeo, shapeOf } from './view/partmesh';
@@ -139,7 +140,8 @@ export class App {
   private planner(): void {
     const g = this.game!;
     if (g.st.mode !== 'frei' && tasks(g.h, g.st, 'mass').some((t) => !t.have)) { this.hud.toast('Erst das Aufmaß fertig machen: Es fehlen noch Messpunkte.', 'bad'); return; }
-    this.open(openPlanner(g.h, g.st, (p) => { g.snap(); g.st.plan = p; g.onChange(); this.save(); this.closeModal(); this.hud.toast('Bauplan übernommen', 'good'); }, () => this.closeModal()));
+    const work = (r: Result) => { this.say(r); this.markIssues([]); this.save(); };
+    this.open(openPlanner(g.h, () => g.st, { extend: (s) => work(g.extendScaffold(s)), clear: (s) => work(g.clearScaffold(s)) }, (p) => { g.setPlan(p); this.save(); this.closeModal(); this.hud.toast('Bauplan übernommen', 'good'); }, () => this.closeModal()));
   }
 
   // --- Eingabe ---
@@ -354,7 +356,7 @@ export class App {
     else if (t.k === 'slot') {
       const s = t.s;
       if (s.err) { this.say({ ok: false, msg: s.err, sound: 'no' }); return; }
-      if (s.item === 'sign') { const r = g.release(s.side!, s); this.say(r.r); if (r.issues.length) { this.markIssues(r.issues.flatMap((i) => (i.p ? [i.p] : []))); this.issueSheet(r.issues.map((i) => i.text)); } else this.markIssues([]); return; }
+      if (s.item === 'sign') { const r = g.release(s.side!, s); this.say(r.r); if (r.issues.length) { this.markIssues(r.issues.flatMap((i) => (i.p ? [i.p] : []))); this.issueSheet(r.issues.map((i) => i.text), s.side!); } else this.markIssues([]); return; }
       if (s.item === 'shim') { this.say(g.addShim(s.key, 1)); return; }
       if (['hole', 'bracket', 'mc4', 'plug'].includes(s.item)) { this.hold = { t: 0, s }; return; }
       if (s.item === 'screw' || s.item === 'tbolt') { const r = g.place(s); if (!r.ok) { this.say(r); return; } this.sfx.play(r.sound); this.hold = { t: 0, p: st.parts[s.key] }; return; }
@@ -388,7 +390,16 @@ export class App {
     const p = pick(l, o, d, REACH, p0(this.tool)); if (!p) { this.hud.toast('Hier ist nichts zum Ausbauen in Reichweite.'); return; }
     this.say(g.remove(p));
   }
-  private issueSheet(l: string[]): void { const s = el('div', 'sheet rep'); s.append(el('h2', '', 'Kontrollgang: keine Freigabe'), el('p', '', 'Diese Mängel musst du beheben. Die Stellen sind am Gerüst rot markiert.')); const u = el('ul', 'iss'); for (const t of l) u.append(el('li', '', t)); s.append(u, btn('Zurück ans Gerüst', () => this.closeModal(), 'main')); this.open(s); }
+  private issueSheet(l: string[], side: Side): void {
+    const g = this.game!, s = el('div', 'sheet rep'), u = el('ul', 'iss'), b = el('div', 'tabs'), faults = scaffoldFaults(g.h, side, g.st.plan.sides[side]!), short = faults.filter((q) => q.add);
+    s.append(el('h2', '', 'Kontrollgang: keine Freigabe'), el('p', '', 'Diese Mängel musst du beheben. Die Stellen sind rot markiert.'));
+    for (const t of l) u.append(el('li', '', t));
+    s.append(u);
+    if (short.length) { s.append(el('p', '', 'Das Gerüst muss über die ganze Traufe reichen. Du musst es nicht abreißen: Bau am Ende ein kurzes Ausgleichsfeld an und setz dort die neuen Teile.')); b.append(btn(extendLabel(side, short), () => { this.say(g.extendScaffold(side)); this.markIssues([]); this.save(); this.closeModal(); }, 'main')); }
+    else if (faults.length) s.append(el('p', '', 'Der Fehler steckt im Bauplan, kein weiteres Teil behebt ihn. Im Bauplan kannst du das Gerüst abräumen und neu planen.'));
+    if (faults.length) b.append(btn('Bauplan öffnen', () => this.planner(), short.length ? '' : 'main'));
+    b.append(btn('Zurück ans Gerüst', () => this.closeModal(), faults.length ? '' : 'main')); s.append(b); this.open(s);
+  }
   private markIssues(ps: V3[]): void { this.issueMarks.clear(); for (const p of ps) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), new THREE.MeshBasicMaterial({ color: '#ff4a36', transparent: true, opacity: 0.8, depthTest: false })); m.position.set(...p); m.renderOrder = 8; this.issueMarks.add(m); } }
 
   private startFlex(): void {
@@ -415,7 +426,7 @@ export class App {
     for (const side of g.h.sides) {
       const sp = st.plan.sides[side]; if (!sp) continue; const W = (u: number, v: number, n = 0.13) => toWorld(g.h, side, u, v, n);
       if (this.gw !== 'elektrik' && this.gw !== 'abbau' && this.gw !== 'abnahme') for (const c of cells(sp)) { if (st.parts[`module:${side}:${c.r}.${c.c}`]) continue; L(W(c.u0, c.v0), W(c.u1, c.v0)); L(W(c.u1, c.v0), W(c.u1, c.v1)); L(W(c.u1, c.v1), W(c.u0, c.v1)); L(W(c.u0, c.v1), W(c.u0, c.v0)); }
-      if (this.gw === 'haken' || this.gw === 'geruest') { const f = roofOf(g.h); for (const l of lines(g.h, side, sp)) rafters(g.h, side, false).forEach((u, ri) => { if (u < l.u0 + 0.04 || u > l.u1 - 0.04 || sp.noHook.includes(`${l.r * 2 + l.k}:${ri}`)) return; if (parts(st, 'hook', side).some((h) => hookPos(h).r === l.row && Math.abs(h.p[0] - u) < 0.3)) return; const v = (l.row + 0.5) * f.cl; for (const s of [-1, 1]) L(W(u - 0.09, v - 0.09 * s, 0.14), W(u + 0.09, v + 0.09 * s, 0.14), hp); }); }
+      if (this.gw === 'haken' || this.gw === 'geruest') { const f = roofOf(g.h); for (const l of lines(g.h, side, sp)) rafters(g.h, side, false).forEach((u, ri) => { if (!hookFits(g.h, l, u) || sp.noHook.includes(`${l.r * 2 + l.k}:${ri}`)) return; if (parts(st, 'hook', side).some((h) => hookPos(h).r === l.row && Math.abs(h.p[0] - u) < 0.3)) return; const v = (l.row + 0.5) * f.cl; for (const s of [-1, 1]) L(W(u - 0.09, v - 0.09 * s, 0.14), W(u + 0.09, v + 0.09 * s, 0.14), hp); }); }
     }
     if (this.gw === 'geruest' && !st.released) for (const sc of scaffolds(g.h, st)) { const s = sc.side === 'S' ? 1 : -1; for (const d of [sc.inner, sc.outer]) for (let b = 0; b < sc.bays; b++) L([sc.x[b], groundY(g.h, sc.x[b]) + 0.03, s * d], [sc.x[b + 1], groundY(g.h, sc.x[b + 1]) + 0.03, s * d]); for (const x of sc.x) L([x, groundY(g.h, x) + 0.03, s * sc.inner], [x, groundY(g.h, x) + 0.03, s * sc.outer]); }
     const add = (a: number[], c: string) => { if (!a.length) return; const q = new THREE.BufferGeometry(); q.setAttribute('position', new THREE.Float32BufferAttribute(a, 3)); const m = new THREE.LineSegments(q, new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.95 })); this.ov.add(m); };
@@ -458,7 +469,12 @@ export class App {
     switch (this.gw) {
       case 'mass': return 'Geh ums Haus und klick die roten Messpunkte mit dem Laser-Maßband an.';
       case 'plan': return `Öffne mit ${key('B')} den Bauplan und lege Module, Haken und Gerüst fest.`;
-      case 'geruest': return this.depotAt() ? `Mit ${key('F')} Material holen. ${key('X')} wählt das nächste Teil.` : `Die gelben Linien am Boden zeigen den geplanten Stand. ${key('X')} wählt das nächste Teil.`;
+      case 'geruest': {
+        const q = st.plan.done && !st.released ? planFaults(g.h, st.plan)[0] : undefined;
+        if (q) return `${q.text}. Das behebst du im Bauplan (${key('B')}).`;
+        if (tasks(g.h, st, 'geruest').slice(0, -1).every((t) => t.have >= t.need)) return `Alle Teile sitzen. Wähl mit ${key('X')} das Freigabeschild und mach den Kontrollgang.`;
+        return this.depotAt() ? `Mit ${key('F')} Material holen. ${key('X')} wählt das nächste Teil.` : `Die gelben Linien am Boden zeigen den geplanten Stand. ${key('X')} wählt das nächste Teil.`;
+      }
       case 'haken': {
         if (!this.player!.roof) return st.released ? 'Steig über den Durchstieg aufs Gerüst und mit E aufs Dach.' : 'Das Gerüst braucht eine gültige Freigabe.';
         const n = this.nearHook();

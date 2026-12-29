@@ -1,7 +1,8 @@
 import { ITEMS } from '../sim/catalog';
 import { rafters, roofOf } from '../sim/geometry';
 import { fmtKwp } from '../sim/houses';
-import { billOfMaterials, cellOf, cells, defaultRails, emptySide, lines, moduleCount, planErrors, plannedHooks, railFits } from '../sim/plan';
+import { billOfMaterials, cellOf, cells, defaultRails, emptySide, hookFits, lines, moduleCount, planErrors, plannedHooks, railFits } from '../sim/plan';
+import { endName, plainScaffold, planFaults, scaffoldFaults, type Fault } from '../sim/scaffold';
 import { parts, scaffoldOf } from '../sim/slots';
 import type { House, Plan, Side, SidePlan, State } from '../sim/types';
 import { btn, de, el } from './dom';
@@ -10,10 +11,17 @@ const NS = 'http://www.w3.org/2000/svg';
 type A = Record<string, string | number>;
 const sv = (t: string, a: A, text?: string): SVGElement => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, String(a[k])); if (text) e.textContent = text; return e; };
 
+export const extendLabel = (side: Side, f: Fault[]): string => `Feld anbauen: ${f.filter((q) => q.add).map((q) => `${endName(side, q.end!)} ${de(q.add!)} m`).join(', ')}`;
+/** Eingriffe am schon stehenden Gerüst. Sie wirken sofort, nicht erst beim Übernehmen. */
+export interface ScaffoldWork { extend(side: Side): void; clear(side: Side): void }
+
 /** Bauplan: Module, Schienen, Haken und Gerüst einer Dachseite */
-export function openPlanner(h: House, st: State, done: (p: Plan) => void, cancel: () => void): HTMLElement {
+export function openPlanner(h: House, live: () => State, work: ScaffoldWork, done: (p: Plan) => void, cancel: () => void): HTMLElement {
+  let st = live();
   const plan: Plan = JSON.parse(JSON.stringify(st.plan)), f = roofOf(h);
   let side: Side = h.sides[0], selRail = 0;
+  // Von vorn gesehen liegt auf der Nordseite die positive Richtung links
+  const dir = (): number => (side === 'S' ? 1 : -1);
   const root = el('div', 'sheet'), body = el('div');
   root.append(body);
   const lockedPv = (s: Side) => parts(st, 'rail', s).length > 0 || parts(st, 'module', s).length > 0;
@@ -38,7 +46,9 @@ export function openPlanner(h: House, st: State, done: (p: Plan) => void, cancel
     left.append(roofSvg(sp), sideSvg(sp)); grid.append(left, right); body.append(grid);
     controls(right, sp);
     const ul = el('ul', 'errs'); for (const e of errs) { const li = el('li'); li.textContent = e; ul.append(li); }
-    if (!errs.length) ul.append(el('li', 'ok', 'Der Plan ist baubar.'));
+    const faults = planFaults(h, plan);
+    for (const q of faults) { const li = el('li'); li.textContent = `${h.sides.length > 1 ? `${h.sideNames[q.side]}: ` : ''}${q.text}. So bekommt das Gerüst keine Freigabe.`; ul.append(li); }
+    if (!errs.length && !faults.length) ul.append(el('li', 'ok', 'Der Plan ist baubar.'));
     right.append(ul);
     const bom = el('div', '', '<h3>Materialliste</h3>'), l = el('ul', 'bom');
     for (const [i, c] of billOfMaterials(h, plan)) l.append(el('li', '', `<span>${ITEMS[i].name}</span><b>${c}</b>`));
@@ -46,16 +56,16 @@ export function openPlanner(h: House, st: State, done: (p: Plan) => void, cancel
   };
 
   const roofSvg = (sp: SidePlan): SVGElement => {
-    const W = 2 * f.half, H = f.slope, m = 0.45, X = (u: number) => u + f.half, Y = (v: number) => H - v;
-    const g0 = Math.min(0, sp.scaffold.start + f.half) - m, g1 = Math.max(W, sp.scaffold.start + sp.scaffold.bays * sp.scaffold.bayLen + f.half) + m;
+    const W = 2 * f.half, H = f.slope, m = 0.45, X = (u: number) => dir() * u + f.half, XL = (a: number, b: number) => Math.min(X(a), X(b)), Y = (v: number) => H - v;
+    const sc = scaffoldOf(h, side, sp), s0 = sc.x[0], s1 = sc.x[sc.bays], g0 = Math.min(0, XL(s0, s1)) - m, g1 = Math.max(W, XL(s0, s1) + s1 - s0) + m;
     const s = sv('svg', { viewBox: `${g0} ${-m} ${g1 - g0} ${H + m * 2 + 0.55}`, role: 'img', 'aria-label': 'Dachfläche von oben' });
     s.append(sv('rect', { x: 0, y: 0, width: W, height: H, fill: '#164a72', stroke: '#dcecf8', 'stroke-width': 0.03 }));
     for (let r = 1; r < f.rows; r++) s.append(sv('line', { x1: 0, x2: W, y1: Y(r * f.cl), y2: Y(r * f.cl), stroke: '#3c7199', 'stroke-width': 0.008 }));
     rafters(h, side, false).forEach((u) => s.append(sv('rect', { x: X(u) - 0.06, y: 0, width: 0.12, height: H, fill: '#e0b070', opacity: 0.28 })));
-    h.obstacles.filter((o) => o.side === side).forEach((o) => { s.append(sv('rect', { x: X(o.u0), y: Y(o.v1), width: o.u1 - o.u0, height: o.v1 - o.v0, fill: '#7b2f25', stroke: '#ffb3a6', 'stroke-width': 0.03 }), sv('text', { x: X((o.u0 + o.u1) / 2), y: Y((o.v0 + o.v1) / 2) + 0.07, 'text-anchor': 'middle' }, o.kind === 'chimney' ? 'Kamin' : 'Gaube')); });
+    h.obstacles.filter((o) => o.side === side).forEach((o) => { s.append(sv('rect', { x: XL(o.u0, o.u1), y: Y(o.v1), width: o.u1 - o.u0, height: o.v1 - o.v0, fill: '#7b2f25', stroke: '#ffb3a6', 'stroke-width': 0.03 }), sv('text', { x: X((o.u0 + o.u1) / 2), y: Y((o.v0 + o.v1) / 2) + 0.07, 'text-anchor': 'middle' }, o.kind === 'chimney' ? 'Kamin' : 'Gaube')); });
     for (let r = 0; r < sp.rows; r++) for (let c = 0; c < sp.cols; c++) {
       const q = cellOf(sp, r, c), k = `${r}.${c}`, off = sp.off.includes(k);
-      const e = sv('rect', { x: X(q.u0), y: Y(q.v1), width: q.u1 - q.u0, height: q.v1 - q.v0, fill: off ? 'transparent' : '#0a1626', 'fill-opacity': off ? 1 : 0.78, stroke: off ? '#7fa3bf' : '#ffb81c', 'stroke-width': 0.03, ...(off ? { 'stroke-dasharray': '0.1 0.08' } : {}), style: 'cursor:pointer', 'pointer-events': 'all' });
+      const e = sv('rect', { x: XL(q.u0, q.u1), y: Y(q.v1), width: q.u1 - q.u0, height: q.v1 - q.v0, fill: off ? 'transparent' : '#0a1626', 'fill-opacity': off ? 1 : 0.78, stroke: off ? '#7fa3bf' : '#ffb81c', 'stroke-width': 0.03, ...(off ? { 'stroke-dasharray': '0.1 0.08' } : {}), style: 'cursor:pointer', 'pointer-events': 'all' });
       e.addEventListener('click', () => { if (lockedPv(side)) return; if (off) sp.off = sp.off.filter((x) => x !== k); else sp.off.push(k); draw(); });
       s.append(e);
     }
@@ -63,15 +73,16 @@ export function openPlanner(h: House, st: State, done: (p: Plan) => void, cancel
       const i = l.r * 2 + l.k, e = sv('line', { x1: X(l.u0), x2: X(l.u1), y1: Y(l.v), y2: Y(l.v), stroke: i === selRail ? '#ffffff' : railFits(h, sp, i, l.row) ? '#b9c6cf' : '#ff7a66', 'stroke-width': i === selRail ? 0.075 : 0.055, style: 'cursor:pointer' });
       e.addEventListener('click', () => { selRail = i; draw(); }); s.append(e);
       rafters(h, side, false).forEach((u, ri) => {
-        if (u < l.u0 + 0.04 || u > l.u1 - 0.04) return;
+        if (!hookFits(h, l, u)) return;
         const k = `${i}:${ri}`, no = sp.noHook.includes(k), c = sv('circle', { cx: X(u), cy: Y(l.v), r: 0.085, fill: no ? '#164a72' : '#5fd38d', stroke: no ? '#7fa3bf' : '#0d2b1a', 'stroke-width': 0.02, style: 'cursor:pointer' });
         c.addEventListener('click', () => { if (no) sp.noHook = sp.noHook.filter((x) => x !== k); else sp.noHook.push(k); draw(); }); s.append(c);
       });
     }
     // Gerüst in der Draufsicht unter der Traufe
-    const sc = sp.scaffold, y0 = H + 0.2;
-    for (let b = 0; b < sc.bays; b++) s.append(sv('rect', { x: X(sc.start + b * sc.bayLen), y: y0, width: sc.bayLen, height: 0.45, fill: 'none', stroke: '#ffb81c', 'stroke-width': 0.03 }));
-    s.append(sv('text', { x: X(0), y: y0 + 0.68, 'text-anchor': 'middle' }, `Gerüst ${de(sc.bays * sc.bayLen)} m, Traufe ${de(W)} m`));
+    const y0 = H + 0.2, short = scaffoldFaults(h, side, sp).filter((q) => q.end !== undefined);
+    for (const q of short) { const [a, b] = q.end ? [Math.max(s1, -f.half), f.half] : [-f.half, Math.min(s0, f.half)]; s.append(sv('rect', { x: XL(a, b), y: y0, width: b - a, height: 0.45, fill: '#ff7a66' })); }
+    for (let b = 0; b < sc.bays; b++) s.append(sv('rect', { x: XL(sc.x[b], sc.x[b + 1]), y: y0, width: sc.lens[b], height: 0.45, fill: 'none', stroke: '#ffb81c', 'stroke-width': 0.03 }));
+    s.append(sv('text', { x: X(0), y: y0 + 0.68, 'text-anchor': 'middle', ...(short.length ? { style: 'fill:#ff9d8c' } : {}) }, `Gerüst ${de(s1 - s0)} m, Traufe ${de(W)} m${short.length ? `, ${short.map((q) => endName(side, q.end!)).join(' und ')} zu kurz` : ''}`));
     s.append(sv('text', { x: X(0), y: -0.14, 'text-anchor': 'middle' }, 'First'));
     return s;
   };
@@ -98,20 +109,30 @@ export function openPlanner(h: House, st: State, done: (p: Plan) => void, cancel
     const m = block('Modulfeld', lp ? 'Gesperrt, solange Schienen oder Module montiert sind.' : undefined);
     step(m, 'Reihen', String(sp.rows), () => { sp.rows = Math.max(1, sp.rows - 1); re(); }, () => { sp.rows = Math.min(4, sp.rows + 1); re(); }, lp);
     step(m, 'Module je Reihe', String(sp.cols), () => { if (sp.cols > 1) { sp.cols--; sp.u0 += 0.577; re(); } }, () => { if (sp.cols < 14) { sp.cols++; sp.u0 -= 0.577; re(); } }, lp);
-    step(m, 'Quer verschieben', `${de(sp.u0 + f.half)} m`, () => { sp.u0 -= 0.05; }, () => { sp.u0 += 0.05; }, lp);
+    step(m, 'Quer verschieben', `${de(dir() > 0 ? sp.u0 + f.half : f.half - cellOf(sp, 0, sp.cols - 1).u1)} m`, () => { sp.u0 -= 0.05 * dir(); }, () => { sp.u0 += 0.05 * dir(); }, lp);
     step(m, 'Abstand Traufe', `${de(sp.v0)} m`, () => { sp.v0 = Math.max(0.05, sp.v0 - 0.05); re(); }, () => { sp.v0 += 0.05; re(); }, lp);
     const s = block('Unterkonstruktion');
     step(s, `Schiene ${selRail + 1} von unten`, `Reihe ${sp.rails[selRail] + 1}`, () => { sp.rails[selRail] = Math.max(1, sp.rails[selRail] - 1); }, () => { sp.rails[selRail] = Math.min(f.rows - 1, sp.rails[selRail] + 1); }, lp);
     const hk = el('span', 'step'); hk.append(btn('jeder', () => { sp.noHook = []; draw(); }), btn('jeder 2.', () => { sp.noHook = []; for (let i = 0; i < sp.rows * 2; i++) for (let k = i % 2; k < rafters(h, side).length; k += 2) sp.noHook.push(`${i}:${k}`); draw(); }));
     s.append(el('span', '', `Sparren mit Haken: ${plannedHooks(h, side, sp).length}`), hk);
-    const g = block('Gerüst', ls ? 'Gesperrt, solange Gerüstteile stehen.' : undefined), sc = sp.scaffold, mid = () => sc.start + (sc.bays * sc.bayLen) / 2;
-    const sel = el('select'); sel.disabled = ls; for (const v of [2.07, 2.57, 3.07]) { const o = el('option'); o.value = String(v); o.textContent = `${de(v)} m`; o.selected = v === sc.bayLen; sel.append(o); }
+    if (ls) { standing(r, sp); return; }
+    if (sp.scaffold.lens) plainScaffold(sp.scaffold);
+    const g = block('Gerüst'), sc = sp.scaffold, mid = () => sc.start + (sc.bays * sc.bayLen) / 2;
+    const sel = el('select'); for (const v of [2.07, 2.57, 3.07]) { const o = el('option'); o.value = String(v); o.textContent = `${de(v)} m`; o.selected = v === sc.bayLen; sel.append(o); }
     sel.onchange = () => { const c = mid(); sc.bayLen = +sel.value; sc.start = c - (sc.bays * sc.bayLen) / 2; draw(); };
-    step(g, 'Felder', String(sc.bays), () => { if (sc.bays > 1) { const c = mid(); sc.bays--; sc.start = c - (sc.bays * sc.bayLen) / 2; } }, () => { if (sc.bays < 9) { const c = mid(); sc.bays++; sc.start = c - (sc.bays * sc.bayLen) / 2; } }, ls);
+    step(g, 'Felder', String(sc.bays), () => { if (sc.bays > 1) { const c = mid(); sc.bays--; sc.start = c - (sc.bays * sc.bayLen) / 2; } }, () => { if (sc.bays < 9) { const c = mid(); sc.bays++; sc.start = c - (sc.bays * sc.bayLen) / 2; } });
     g.append(el('span', '', 'Feldlänge'), sel);
-    step(g, 'Verschieben', `${de(mid())} m`, () => { sc.start -= 0.1; }, () => { sc.start += 0.1; }, ls);
-    step(g, 'Lagen à 2,00 m', String(sc.levels), () => { sc.levels = Math.max(1, sc.levels - 1); }, () => { sc.levels = Math.min(3, sc.levels + 1); }, ls);
-    step(g, 'Wandabstand', `${Math.round(sc.gap * 100)} cm`, () => { sc.gap = Math.max(0.1, Math.round((sc.gap - 0.05) * 100) / 100); }, () => { sc.gap = Math.min(0.6, Math.round((sc.gap + 0.05) * 100) / 100); }, ls);
+    step(g, 'Verschieben', `${de(mid() * dir())} m`, () => { sc.start -= 0.1 * dir(); }, () => { sc.start += 0.1 * dir(); });
+    step(g, 'Lagen à 2,00 m', String(sc.levels), () => { sc.levels = Math.max(1, sc.levels - 1); }, () => { sc.levels = Math.min(3, sc.levels + 1); });
+    step(g, 'Wandabstand', `${Math.round(sc.gap * 100)} cm`, () => { sc.gap = Math.max(0.1, Math.round((sc.gap - 0.05) * 100) / 100); }, () => { sc.gap = Math.min(0.6, Math.round((sc.gap + 0.05) * 100) / 100); });
+  };
+  /** Das Gerüst steht schon: anbauen oder abräumen statt umplanen */
+  const standing = (r: HTMLElement, sp: SidePlan) => {
+    const sc = scaffoldOf(h, side, sp), short = scaffoldFaults(h, side, sp).filter((q) => q.add), t = el('div', 'tabs');
+    r.append(el('h3', '', 'Gerüst'), el('p', 'mute', `Steht schon: ${sc.bays} Felder, zusammen ${de(sc.x[sc.bays] - sc.x[0])} m. Umplanen geht erst, wenn es abgeräumt ist.`), t);
+    const go = (f: (s: Side) => void) => () => { f(side); st = live(); sp.scaffold = JSON.parse(JSON.stringify(st.plan.sides[side]!.scaffold)); draw(); };
+    if (short.length) t.append(btn(extendLabel(side, short), go(work.extend), 'main'));
+    if (!st.wasReleased) t.append(btn('Gerüst abräumen und neu planen', go(work.clear)));
   };
   draw();
   return root;

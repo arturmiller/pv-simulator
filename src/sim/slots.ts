@@ -1,10 +1,10 @@
 import { add, armLocal, colAt, colCenter, endQ, fromWorld, gableQ, groundY, hasTile, rafters, rayToSegment, roofOf, roofQ, sgn, sideQ, tileKey, toWorld } from './geometry';
 import { cells, lines, stringOrder, STOCK, type Line } from './plan';
-import type { House, Item, Part, Side, SidePlan, Slot, State, V3 } from './types';
+import { anchorAxes, FRAME_H, FRAME_W, HATCH_MIN, PAD_H, scaffoldOf, type Scaffold } from './scaffold';
+import type { House, Item, Part, Side, Slot, State, V3 } from './types';
 
-export const FRAME_H = 2;
-export const FRAME_W = 0.73;
-export const PAD_H = 0.04;
+export { PAD_H, scaffoldOf, type Scaffold } from './scaffold';
+
 export const N_RAIL = 0.16;
 export const N_MODULE = 0.2;
 export const REACH = 3.3;
@@ -12,13 +12,6 @@ export const REACH = 3.3;
 export const parts = (st: State, item: Item, side?: Side): Part[] =>
   Object.values(st.parts).filter((p) => p.item === item && (!side || p.side === side));
 
-export interface Scaffold { side: Side; bays: number; len: number; levels: number; x: number[]; inner: number; outer: number; mid: number; base: number }
-export function scaffoldOf(h: House, side: Side, sp: SidePlan): Scaffold {
-  const s = sp.scaffold, x: number[] = [];
-  for (let i = 0; i <= s.bays; i++) x.push(s.start + i * s.bayLen);
-  const inner = h.D / 2 + s.gap, outer = inner + FRAME_W;
-  return { side, bays: s.bays, len: s.bayLen, levels: s.levels, x, inner, outer, mid: (inner + outer) / 2, base: Math.max(...x.map((v) => groundY(h, v))) + PAD_H + 0.18 };
-}
 export const scaffolds = (h: House, st: State): Scaffold[] => h.sides.flatMap((s) => (st.plan.sides[s] ? [scaffoldOf(h, s, st.plan.sides[s]!)] : []));
 
 const has = (st: State, k: string) => k in st.parts;
@@ -61,19 +54,19 @@ function scaffoldSlots(h: House, st: State, item: Item): Slot[] {
         });
         break;
       case 'ledger':
-        for (let b = 0; b < bays; b++) { const y = base + 0.2; put(`ledger:${side}:${b}`, [(x[b] + x[b + 1]) / 2, y, z(sc.outer)], [x[b], y, z(sc.outer)], [x[b + 1], y, z(sc.outer)], 0.35, !(has(st, `frame:${side}:${b}:0`) && has(st, `frame:${side}:${b + 1}:0`)) && 'Der Riegel braucht links und rechts einen Rahmen.', { len: sc.len }); }
+        for (let b = 0; b < bays; b++) { const y = base + 0.2; put(`ledger:${side}:${b}`, [(x[b] + x[b + 1]) / 2, y, z(sc.outer)], [x[b], y, z(sc.outer)], [x[b + 1], y, z(sc.outer)], 0.35, !(has(st, `frame:${side}:${b}:0`) && has(st, `frame:${side}:${b + 1}:0`)) && 'Der Riegel braucht links und rechts einen Rahmen.', { len: sc.lens[b] }); }
         break;
       case 'diag':
-        for (let b = 0; b < bays; b++) for (let l = 0; l < m; l++) { const y = base + l * FRAME_H; put(`diag:${side}:${b}:${l}`, [(x[b] + x[b + 1]) / 2, y + 1, z(sc.outer + 0.04)], [x[b], y + 0.2, z(sc.outer)], [x[b + 1], y + 1.8, z(sc.outer)], 0.5, !(has(st, `frame:${side}:${b}:${l}`) && has(st, `frame:${side}:${b + 1}:${l}`)) && 'Die Diagonale braucht links und rechts einen Rahmen.', { len: sc.len }); }
+        for (let b = 0; b < bays; b++) for (let l = 0; l < m; l++) { const y = base + l * FRAME_H; put(`diag:${side}:${b}:${l}`, [(x[b] + x[b + 1]) / 2, y + 1, z(sc.outer + 0.04)], [x[b], y + 0.2, z(sc.outer)], [x[b + 1], y + 1.8, z(sc.outer)], 0.5, !(has(st, `frame:${side}:${b}:${l}`) && has(st, `frame:${side}:${b + 1}:${l}`)) && 'Die Diagonale braucht links und rechts einen Rahmen.', { len: sc.lens[b] }); }
         break;
       case 'deck': case 'hatch':
         for (let b = 0; b < bays; b++) for (let l = 1; l <= m; l++) {
           const y = base + l * FRAME_H, xm = (x[b] + x[b + 1]) / 2;
-          const err = !(has(st, `frame:${side}:${b}:${l - 1}`) && has(st, `frame:${side}:${b + 1}:${l - 1}`)) && 'Der Belag braucht links und rechts einen Rahmen.';
+          const err = item === 'hatch' && sc.lens[b] < HATCH_MIN ? 'Für die Leiter ist dieses Feld zu kurz.' : !(has(st, `frame:${side}:${b}:${l - 1}`) && has(st, `frame:${side}:${b + 1}:${l - 1}`)) && 'Der Belag braucht links und rechts einen Rahmen.';
           if (item === 'deck') {
             if (has(st, `hatch:${side}:${b}:${l}`)) continue;
-            for (const j of [0, 1]) { const zz = z(sc.inner + 0.2 + j * 0.33); put(`deck:${side}:${b}:${l}:${j}`, [xm, y, zz], [x[b] + 0.3, y, zz], [x[b + 1] - 0.3, y, zz], 0.3, err, { len: sc.len }); }
-          } else if (!has(st, `deck:${side}:${b}:${l}:0`) && !has(st, `deck:${side}:${b}:${l}:1`)) put(`hatch:${side}:${b}:${l}`, [xm, y, z(sc.mid)], [x[b] + 0.3, y, z(sc.mid)], [x[b + 1] - 0.3, y, z(sc.mid)], 0.45, err, { len: sc.len });
+            for (const j of [0, 1]) { const zz = z(sc.inner + 0.2 + j * 0.33); put(`deck:${side}:${b}:${l}:${j}`, [xm, y, zz], [x[b] + 0.3, y, zz], [x[b + 1] - 0.3, y, zz], 0.3, err, { len: sc.lens[b] }); }
+          } else if (!has(st, `deck:${side}:${b}:${l}:0`) && !has(st, `deck:${side}:${b}:${l}:1`)) put(`hatch:${side}:${b}:${l}`, [xm, y, z(sc.mid)], [x[b] + 0.3, y, z(sc.mid)], [x[b + 1] - 0.3, y, z(sc.mid)], 0.45, err, { len: sc.lens[b] });
         }
         break;
       case 'guard': case 'toe':
@@ -81,13 +74,14 @@ function scaffoldSlots(h: House, st: State, item: Item): Slot[] {
           const y = base + l * FRAME_H;
           for (const hh of item === 'toe' ? [0] : [0, 1]) {
             const yy = item === 'toe' ? y + 0.13 : y + 0.52 + hh * 0.5, suf = item === 'toe' ? '' : `:${hh}`, d = sc.outer + (item === 'toe' ? -0.03 : 0);
-            for (let b = 0; b < bays; b++) put(`${item}:${side}:${b}:${l}${suf}`, [(x[b] + x[b + 1]) / 2, yy, z(d)], [x[b] + 0.2, yy, z(d)], [x[b + 1] - 0.2, yy, z(d)], 0.24, !(upright(b, l) && upright(b + 1, l)) && (l >= m ? 'Hier fehlen noch Schutzwandpfosten.' : 'Hier fehlen noch Rahmen.'), { len: sc.len });
+            for (let b = 0; b < bays; b++) put(`${item}:${side}:${b}:${l}${suf}`, [(x[b] + x[b + 1]) / 2, yy, z(d)], [x[b] + 0.2, yy, z(d)], [x[b + 1] - 0.2, yy, z(d)], 0.24, !(upright(b, l) && upright(b + 1, l)) && (l >= m ? 'Hier fehlen noch Schutzwandpfosten.' : 'Hier fehlen noch Rahmen.'), { len: sc.lens[b] });
             for (const e of [0, 1]) { const xi = x[e ? bays : 0]; put(`${item}:${side}:e${e}:${l}${suf}`, [xi, yy, z(sc.mid)], [xi, yy, z(sc.inner + 0.05)], [xi, yy, z(sc.outer - 0.05)], 0.24, !upright(e ? bays : 0, l) && (l >= m ? 'Hier fehlt noch ein Schutzwandpfosten.' : 'Hier fehlt noch ein Rahmen.'), { len: FRAME_W, q: eq }); }
           }
         }
         break;
       case 'hole': case 'ring': case 'holder':
-        x.forEach((xi, i) => {
+        anchorAxes(h, sc).forEach((i) => {
+          let xi = x[i];
           if (Math.abs(xi) > h.L / 2 - 0.1) xi = Math.sign(xi) * (h.L / 2 - 0.15);
           for (let l = 1; l <= m; l++) {
             const y = base + l * FRAME_H - 0.3, k = `${side}:${i}:${l}`, w: V3 = [xi, y, z(h.D / 2)];
@@ -97,7 +91,7 @@ function scaffoldSlots(h: House, st: State, item: Item): Slot[] {
         });
         break;
       case 'net':
-        for (let b = 0; b < bays; b++) { const y = base + m * FRAME_H + 1; put(`net:${side}:${b}`, [(x[b] + x[b + 1]) / 2, y, z(sc.outer + 0.03)], [x[b] + 0.3, y + 0.4, z(sc.outer)], [x[b + 1] - 0.3, y + 0.4, z(sc.outer)], 0.7, !(has(st, `post:${side}:${b}:${m}`) && has(st, `post:${side}:${b + 1}:${m}`)) && 'Das Netz braucht zwei Schutzwandpfosten.', { len: sc.len }); }
+        for (let b = 0; b < bays; b++) { const y = base + m * FRAME_H + 1; put(`net:${side}:${b}`, [(x[b] + x[b + 1]) / 2, y, z(sc.outer + 0.03)], [x[b] + 0.3, y + 0.4, z(sc.outer)], [x[b + 1] - 0.3, y + 0.4, z(sc.outer)], 0.7, !(has(st, `post:${side}:${b}:${m}`) && has(st, `post:${side}:${b + 1}:${m}`)) && 'Das Netz braucht zwei Schutzwandpfosten.', { len: sc.lens[b] }); }
         break;
       case 'sign': {
         const hb = Object.values(st.parts).find((p) => p.item === 'hatch' && p.side === side && p.key.endsWith(':1'));

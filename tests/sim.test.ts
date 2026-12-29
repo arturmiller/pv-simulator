@@ -7,7 +7,8 @@ import { HOUSES } from '../src/sim/houses';
 import { cells, defaultRails, emptyPlan, goodPlan, moduleCount, planErrors, plannedHooks, railFits } from '../src/sim/plan';
 import { inspectPv, inspectScaffold, phaseOf, report, tasks } from '../src/sim/rules';
 import { hookSlot, parts, pick, scaffoldOf, slots } from '../src/sim/slots';
-import type { V3 } from '../src/sim/types';
+import { scaffoldFaults } from '../src/sim/scaffold';
+import type { ScaffoldPlan, Side, V3 } from '../src/sim/types';
 
 const built = (id: string, ph: Parameters<typeof autobuild>[1]) => { const g = new Game(newState(id, 'uebung')); autobuild(g, ph); return g; };
 
@@ -66,6 +67,50 @@ describe('Gerüst', () => {
     g.st.plan.sides.S!.scaffold.gap = 0.4; g.st.plan.sides.S!.scaffold.levels = 1;
     const t = inspectScaffold(e, g.st, 'S').map((i) => i.text).join();
     expect(t).toContain('Abstand zur Wand 40 cm'); expect(t).toContain('unter der Traufe');
+  });
+  /** Ein Gerüst, an dem jedes geplante Teil sitzt, nur die Freigabe fehlt */
+  const standing = (id: string, sc: Partial<ScaffoldPlan>, side: Side = 'S') => {
+    const g = new Game(newState(id, 'uebung')); Object.assign(g.st.plan.sides[side]!.scaffold, sc);
+    autobuild(g, 'geruest', false); return g;
+  };
+  const sign = (g: Game, side: Side = 'S') => g.release(side, slots(g.h, g.st, 'sign').find((s) => s.side === side)!);
+  const open = (g: Game) => tasks(g.h, g.st, 'geruest').filter((t) => t.have < t.need).map((t) => t.label);
+  it('nennt bei zu kurzem Gerüst Seite und fehlende Länge und lässt es ohne Abriss verlängern', () => {
+    const g = standing('garage', { bays: 2, bayLen: 3.07, start: -3.07 }), before = Object.keys(g.st.parts).length;
+    expect(open(g)).toEqual(['Freigabe']);
+    const r = sign(g);
+    expect(r.r.ok).toBe(false);
+    expect(r.issues.map((i) => i.text)).toEqual(['Das Gerüst ist zu kurz: links fehlen 13 cm bis zum Dachende', 'Das Gerüst ist zu kurz: rechts fehlen 13 cm bis zum Dachende']);
+    expect(g.extendScaffold('S').ok).toBe(true);
+    // Nur die beiden Stirnseiten (je zwei Holme und ein Bordbrett) kommen weg
+    expect(Object.keys(g.st.parts).length).toBe(before - 6);
+    expect(g.st.plan.sides.S!.scaffold.lens).toEqual([0.73, 3.07, 3.07, 0.73]);
+    for (const [k, p] of Object.entries(g.st.parts)) expect(p.key).toBe(k);
+    expect(open(g)).toContain('Vertikalrahmen');
+    autobuild(g, 'geruest', false);
+    expect(open(g)).toEqual(['Freigabe']); expect(sign(g).r.ok).toBe(true); expect(g.st.released).toBe(true);
+    autobuild(g, 'haken', false);
+  });
+  it('verlängert auch am Hang und auf der Nordseite', () => {
+    const a = standing('hang', { bays: 5, bayLen: 2.57, start: -5.1 }), y = parts(a.st, 'deck')[0].p[1];
+    expect(a.extendScaffold('S').ok).toBe(true); autobuild(a, 'geruest', false);
+    expect(new Set(parts(a.st, 'deck').map((p) => p.p[1].toFixed(4))).size).toBe(2); expect(parts(a.st, 'deck')[0].p[1]).toBe(y);
+    expect(open(a)).toEqual(['Freigabe']); expect(sign(a).r.ok).toBe(true);
+    const n = standing('altbau', { bays: 5, bayLen: 2.07, start: -5.5 }, 'N');
+    expect(scaffoldFaults(n.h, 'N', n.st.plan.sides.N!).map((f) => f.text)).toEqual(['Das Gerüst ist zu kurz: links fehlen 65 cm bis zum Dachende']);
+    expect(n.extendScaffold('N').ok).toBe(true); autobuild(n, 'geruest', false);
+    expect(sign(n, 'N').r.ok).toBe(true); expect(sign(n).r.ok).toBe(true); expect(n.st.released).toBe(true);
+  });
+  it('macht das Anbauen rückgängig und baut nichts an, wo nichts fehlt', () => {
+    const g = standing('garage', { bays: 2, bayLen: 3.07, start: -3.07 }), s = JSON.stringify([g.st.plan, g.st.parts]);
+    g.extendScaffold('S'); g.undo(); expect(JSON.stringify([g.st.plan, g.st.parts])).toBe(s);
+    expect(standing('garage', {}).extendScaffold('S').ok).toBe(false);
+  });
+  it('räumt ein falsch geplantes Gerüst samt Bohrlöchern ab', () => {
+    const g = standing('efh', { gap: 0.4 });
+    expect(sign(g).r.ok).toBe(false); expect(g.extendScaffold('S').ok).toBe(false);
+    expect(g.clearScaffold('S').ok).toBe(true); expect(g.st.parts).toEqual({});
+    g.st.plan.sides.S!.scaffold.gap = 0.2; autobuild(g, 'geruest'); expect(g.st.released).toBe(true);
   });
   it('verliert die Freigabe, wenn ein Teil ausgebaut wird', () => {
     const g = built('garage', 'geruest');
@@ -127,6 +172,13 @@ describe('Bauplan', () => {
   it('lehnt den leeren Plan wegen fehlender Leistung ab', () => { expect(planErrors(HOUSES[0], emptyPlan(HOUSES[0])).length).toBeGreaterThan(0); });
   it('legt Schienen in den Klemmbereich', () => {
     for (const h of HOUSES) for (let v0 = 0.2; v0 < 1; v0 += 0.05) { const sp = { ...emptyPlan(h).sides.S!, v0, rows: 2, rails: defaultRails(h, 2, v0) }; for (let i = 0; i < 4; i++) expect(railFits(h, sp, i, sp.rails[i])).toBe(true); }
+  });
+  it('plant keinen Haken dort, wo am Kamin die Pfanne fehlt', () => {
+    const h = HOUSES[1], g = new Game(newState('efh', 'frei'));
+    Object.assign(g.st.plan.sides.S!, { rows: 1, cols: 2, u0: -1.154, v0: 0.95, rails: defaultRails(h, 1, 0.95) }); g.st.plan.sides.S!.scaffold = goodPlan(h).sides.S!.scaffold; g.st.plan.done = true;
+    expect(planErrors(h, g.st.plan, true)).toEqual([]);
+    autobuild(g, 'haken');
+    for (const t of tasks(h, g.st, 'haken')) expect([t.label, t.have]).toEqual([t.label, t.need]);
   });
   it('erkennt Module auf der Gaube', () => {
     const h = HOUSES[2], p = goodPlan(h); p.sides.S!.off = [];

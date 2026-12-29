@@ -3,8 +3,9 @@ import { armLocal, colAt, groundY, hash, hasTile, roofOf, sgn, tileKey, toWorld 
 import { houseById } from './houses';
 import { emptyPlan, goodPlan, lines, stringOrder } from './plan';
 import { inspectScaffold } from './rules';
+import { endName, MAX_BAYS, plainScaffold, scaffoldFaults, scaffoldOf } from './scaffold';
 import { hookOffset, hookPos, PAD_H, parts, planLines, railRange, railsOf, scaffolds, screwsOf } from './slots';
-import type { HandTile, House, Issue, Item, Part, Result, Side, Slot, State, V3 } from './types';
+import type { HandTile, House, Issue, Item, Part, Plan, Result, Side, Slot, State, V3 } from './types';
 
 /** Raster der Nase auf der Unterseite: Spalten quer, Reihen in der Tiefe */
 export const NC = 56, NR = 3;
@@ -41,6 +42,7 @@ export function measurePoints(h: House): MeasurePoint[] {
 }
 
 export const newTile = (): HandTile => ({ cut: '0'.repeat(NC * NR), flipped: false, chalk: null, stress: 0 });
+const ANCHOR: Item[] = ['hole', 'ring'];
 const ok = (msg?: string, sound?: string): Result => ({ ok: true, msg, sound });
 const no = (msg: string): Result => ({ ok: false, msg, sound: 'no' });
 
@@ -225,7 +227,53 @@ export class Game {
     return this.done(ok(msg, 'clank'));
   }
 
-  // --- Gerüst ---
+  // --- Bauplan und Gerüst ---
+  setPlan(p: Plan): void {
+    this.snap();
+    // Bohrlöcher und Ringschrauben eines anders geplanten Gerüsts passen nicht mehr zu den neuen Achsen
+    for (const side of this.h.sides) if (JSON.stringify(p.sides[side]?.scaffold) !== JSON.stringify(this.st.plan.sides[side]?.scaffold)) this.drop((x) => x.side === side && ANCHOR.includes(x.item));
+    this.st.plan = p;
+    this.onChange();
+  }
+  private drop(f: (p: Part) => boolean): void { for (const p of Object.values(this.st.parts)) if (f(p)) delete this.st.parts[p.key]; }
+
+  /** Baut an zu kurzen Enden des stehenden Gerüsts ein Feld an. Die neuen Teile setzt man danach selbst. */
+  extendScaffold(side: Side): Result {
+    const { st, h } = this, sp = st.plan.sides[side];
+    if (!sp || st.wasReleased) return no('Hier lässt sich nichts anbauen.');
+    const s = JSON.parse(JSON.stringify(sp.scaffold)) as typeof sp.scaffold, now = scaffoldOf(h, side, sp), added: string[] = [];
+    let left = 0, right = 0;
+    s.lens = [...now.lens]; s.base = now.base;
+    for (;;) {
+      const f = scaffoldFaults(h, side, { ...sp, scaffold: s }).find((x) => x.add);
+      if (!f) break;
+      if (s.bays >= MAX_BAYS) return no(`Mehr als ${MAX_BAYS} Felder gehen nicht. Räum das Gerüst im Bauplan ab und plane es neu.`);
+      if (f.end) { s.lens.push(f.add!); right++; } else { s.lens.unshift(f.add!); s.start -= f.add!; left++; }
+      s.bays++; added.push(`${endName(side, f.end!)} ${f.add!.toFixed(2).replace('.', ',')} m`);
+    }
+    if (!added.length) return no('Das Gerüst reicht schon über die ganze Traufe.');
+    if (Math.max(...scaffoldOf(h, side, { ...sp, scaffold: s }).x.map((x) => groundY(h, x))) + PAD_H + 0.05 > now.base) return no('Hier steigt der Boden zu stark an. Räum das Gerüst im Bauplan ab und plane es neu.');
+    this.snap();
+    // Das Stirngeländer muss dem neuen Feld weichen
+    this.drop((p) => p.side === side && ((left > 0 && p.key.split(':')[2] === 'e0') || (right > 0 && p.key.split(':')[2] === 'e1') || p.item === 'sign'));
+    if (left) st.parts = Object.fromEntries(Object.values(st.parts).map((p) => {
+      const k = p.key.split(':');
+      if (p.side !== side || !(SCAFFOLD.includes(p.item) || p.item === 'hole') || !/^\d+$/.test(k[2])) return [p.key, p];
+      k[2] = String(+k[2] + left);
+      return [k.join(':'), { ...p, key: k.join(':') }];
+    }));
+    sp.scaffold = s;
+    return this.done(ok(`Neues Feld angebaut: ${added.join(', ')}. Die Teile dafür fehlen noch.`, 'clank'));
+  }
+  /** Räumt das Gerüst einer Seite ab, damit es sich neu planen lässt */
+  clearScaffold(side: Side): Result {
+    const { st } = this, sp = st.plan.sides[side];
+    if (!sp || st.wasReleased) return no('Das Gerüst wird noch gebraucht.');
+    this.snap();
+    this.drop((p) => p.side === side && (SCAFFOLD.includes(p.item) || p.item === 'hole'));
+    plainScaffold(sp.scaffold);
+    return this.done(ok('Gerüst abgeräumt. Mit Z machst du das rückgängig.', 'clank'));
+  }
   turnSpindle(p: Part, d: number): void { p.adj = Math.round(Math.max(0.02, Math.min(0.9, (p.adj ?? 0) + d)) * 1000) / 1000; this.onChange(); }
   release(side: Side, slot: Slot): { r: Result; issues: Issue[] } {
     if (slot.err) return { r: no(slot.err), issues: [] };

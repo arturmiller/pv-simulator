@@ -36,7 +36,11 @@ export interface House {
   parMinutes: number;
 }
 
-export interface ScaffoldPlan { bays: number; bayLen: number; start: number; levels: number; gap: number }
+export interface ScaffoldPlan {
+  bays: number; bayLen: number; start: number; levels: number; gap: number;
+  /** Nach dem Anbauen am stehenden Gerüst: Länge jedes Felds und die festgehaltene Höhe der Fußpunkte */
+  lens?: number[]; base?: number;
+}
 export interface SidePlan {
   rows: number; cols: number; u0: number; v0: number;
   off: string[];

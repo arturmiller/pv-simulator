@@ -1,4 +1,5 @@
 import { fromWorld, groundY, roofOf, sgn, toWorld } from './sim/geometry';
+import { bayAt } from './sim/scaffold';
 import { scaffoldOf, scaffolds, type Scaffold } from './sim/slots';
 import type { House, Side, State, V3 } from './sim/types';
 
@@ -79,7 +80,7 @@ export class Player {
       if (Math.abs(x) > f.half - 0.12) { this.warn('Vorsicht, Ortgang! Hier geht es seitlich hinunter.'); return; }
       if (r && r.v >= 0.02) { this.pos[0] = x; this.pos[2] = z; return; }
       const side: Side = oz >= 0 ? 'S' : 'N', sc = this.sc.find((q) => q.side === side);
-      const b = sc ? Math.floor((x - sc.x[0]) / sc.len) : -1;
+      const b = sc ? bayAt(sc, x) : -1;
       if (sc && b >= 0 && b < sc.bays && (st.parts[`net:${side}:${b}`] || st.parts[`guard:${side}:${b}:${sc.levels}:1`])) { this.warn('Traufkante. Mit E steigst du aufs Gerüst ab.'); return; }
       this.onFall(); return;
     }
@@ -90,7 +91,7 @@ export class Player {
     const sc = d && this.sc.find((q) => q.side === d.side);
     if (d && sc) {
       const az = Math.abs(z), has = (b: string | number) => st.parts[`guard:${d.side}:${b}:${d.l}:0`] || st.parts[`guard:${d.side}:${b}:${d.l}:1`];
-      const b = Math.max(0, Math.min(sc.bays - 1, Math.floor((ox - sc.x[0]) / sc.len)));
+      const b = bayAt(sc, Math.max(sc.x[0], Math.min(sc.x[sc.bays] - 0.01, ox)));
       if (az > sc.outer - 0.12 && (has(b) || st.parts[`net:${d.side}:${b}`])) return;
       if (x < sc.x[0] + 0.05 && has('e0')) return;
       if (x > sc.x[sc.bays] - 0.05 && has('e1')) return;
