@@ -54,7 +54,9 @@ export function shapeOf(p: Slot | Part, tileColor: string): PartShape {
     case 'ledger': return S(`ledger${L}`, (g) => g.tube([-L / 2, 0, 0], [L / 2, 0, 0], 0.024, GALV).box(0.07, 0.07, 0.08, DARK, -L / 2 + 0.03).box(0.07, 0.07, 0.08, DARK, L / 2 - 0.03));
     case 'diag': return S(`diag${L}`, (g) => g.tube([-L / 2, -0.85, 0], [L / 2, 0.85, 0], 0.021, GALV).box(0.06, 0.07, 0.07, DARK, -L / 2 + 0.02, -0.84).box(0.06, 0.07, 0.07, DARK, L / 2 - 0.02, 0.84));
     case 'deck': return S(`deck${L}`, (g) => g.box(L - 0.05, 0.02, 0.29, WOOD, 0, 0.035, 0).box(L - 0.02, 0.05, 0.018, ALU, 0, 0.02, 0.152).box(L - 0.02, 0.05, 0.018, ALU, 0, 0.02, -0.152).box(0.03, 0.05, 0.3, ALU, -L / 2 + 0.03, 0.02).box(0.03, 0.05, 0.3, ALU, L / 2 - 0.03, 0.02));
-    case 'hatch': return S(`hatch${L}`, (g) => {
+    // Im Lager liegt der Durchstieg mit eingeklappter Leiter, das Netz als Rolle
+    case 'hatch': if (p.key.startsWith('lager')) return S(`hatchlager${L}`, (g) => { g.box(L - 0.1, 0.02, 0.62, WOOD, 0, 0.035, 0); for (const z of [-0.16, 0.16]) g.tube([-1, 0.07, z], [1, 0.07, z], 0.016, ALU); for (let i = 0; i < 8; i++) g.tube([-0.9 + i * 0.25, 0.07, -0.16], [-0.9 + i * 0.25, 0.07, 0.16], 0.012, ALU, 6); for (const z of [-0.32, 0.32]) g.box(L - 0.02, 0.05, 0.018, ALU, 0, 0.02, z); return g; });
+      return S(`hatch${L}`, (g) => {
       const o = 0.75, s = L - 0.1 - o;
       g.box(s, 0.02, 0.62, WOOD, -L / 2 + 0.05 + s / 2, 0.035, 0).box(L - 0.02, 0.05, 0.018, ALU, 0, 0.02, 0.32).box(L - 0.02, 0.05, 0.018, ALU, 0, 0.02, -0.32).box(0.05, 0.05, 0.62, ALU, L / 2 - 0.05, 0.02);
       g.box(0.03, 0.6, 0.55, '#b88a4e', L / 2 - 0.06, 0.35, 0);
@@ -68,7 +70,8 @@ export function shapeOf(p: Slot | Part, tileColor: string): PartShape {
     case 'hole': return S('hole', (g) => g.tube([0, 0, 0], [0, 0, 0.006], 0.013, '#15110d', 12).tube([0, 0, 0], [0, 0, 0.003], 0.024, '#8d8274', 12));
     case 'ring': return S('ring', (g) => g.tube([0, 0, 0], [0, 0, 0.06], 0.008, STEEL).torus(0.028, 0.007, STEEL, 0, 0, 0.085, Math.PI / 2));
     case 'holder': return S(`holder${r2(L)}`, (g) => g.tube([0.05, 0, -L / 2 + 0.05], [0.05, 0, L / 2], 0.022, GALV).box(0.08, 0.07, 0.07, DARK, 0.02, 0, L / 2 - 0.05).box(0.08, 0.07, 0.07, DARK, 0.02, 0, L / 2 - 0.77));
-    case 'net': return { key: `net${L}`, mat: netMat, make: () => new THREE.PlaneGeometry(L, 1.98) };
+    case 'net': if (p.key.startsWith('lager')) return S('netzrolle', (g) => g.tube([0, 0, -0.55], [0, 0, 0.55], 0.09, '#e8762c', 12));
+      return { key: `net${L}`, mat: netMat, make: () => new THREE.PlaneGeometry(L, 1.98) };
     case 'sign': return { key: 'sign', mat: signMat, make: () => new THREE.BoxGeometry(0.36, 0.48, 0.012) };
     case 'hook': {
       const o = r2(q.off ?? 0), sh = q.shims ?? 0;
@@ -86,6 +89,7 @@ export function shapeOf(p: Slot | Part, tileColor: string): PartShape {
         return g;
       });
     }
+    case 'shim': return S('shim', (g) => g.box(0.09, 0.17, 0.004, '#d9b173', -0.02, 0, 0, [0, 0, 0.15]).box(0.09, 0.17, 0.004, '#c99f5f', 0.02, 0, 0.006, [0, 0, -0.12]));
     case 'screw': { const t = Math.round((q.tight ?? 0) * 10) / 10, z = 0.06 * (1 - t); return S(`screw${t}`, (g) => { g.tube([0, 0, z - 0.002], [0, 0, z + 0.004], 0.0115, '#e2b33c', 12).tube([0, 0, z + 0.004], [0, 0, z + 0.0045], 0.005, '#3a3014', 6); if (z > 0.002) g.tube([0, 0, -0.005], [0, 0, z], 0.004, '#c99a2e', 6); return g; }); }
     case 'rail': return S(`rail${r2(L)}`, (g) => g.box(L, 0.036, 0.034, ALU, 0, 0, 0).box(L - 0.001, 0.012, 0.0345, '#6d757d', 0, 0, 0.0008).box(L - 0.001, 0.0365, 0.008, '#a9b1b8', 0, 0, 0));
     case 'joiner': return S('joiner', (g) => g.box(0.2, 0.05, 0.024, '#7d868e', 0, 0, -0.003).tube([-0.05, -0.028, 0], [-0.05, 0.028, 0], 0.006, BLACK, 6).tube([0.05, -0.028, 0], [0.05, 0.028, 0], 0.006, BLACK, 6));

@@ -2,9 +2,10 @@ import { fromWorld, groundY, roofOf, sgn, toWorld } from './sim/geometry';
 import { bayAt } from './sim/scaffold';
 import { scaffoldOf, scaffolds, type Scaffold } from './sim/slots';
 import type { House, Side, State, V3 } from './sim/types';
+import { YARD_BLOCKS, yardOrigin } from './sim/yard';
 
 interface Deck { x0: number; x1: number; z0: number; z1: number; y: number; side: Side; b: number; l: number }
-export interface Climb { label: string; to: V3; roof?: boolean; block?: string }
+export interface Climb { ladder?: boolean; label: string; to: V3; roof?: boolean; block?: string }
 const R = 0.24;
 
 /** Bewegung auf Boden, Gerüst und Dach, ohne Physik-Engine */
@@ -53,7 +54,7 @@ export class Player {
       const w = fromWorld(h, o.side, [x, this.roofY(x, z)?.y ?? 0, z]);
       if ((z >= 0 ? 'S' : 'N') === o.side && x > o.u0 - R && x < o.u1 + R && w.v > o.v0 - R && w.v < o.v1 + R) return true;
     }
-    if (y < 1) { const dz = h.D / 2 + 6.4; if (Math.abs(z - dz) < 0.65 && x > -3.8 && x < 2.6) return true; if (x > 3.8 && x < 8.6 && Math.abs(z - dz - 0.2) < 1.2) return true; }
+    if (!this.roof && y < 1.2) for (const side of h.sides) { const o = yardOrigin(h, side), dx = x - o[0], dz = sgn(side) * (z - o[2]); if (YARD_BLOCKS.some(([a, b, c, d], i) => (i < 2 || side === 'S') && dx > a - R && dx < b + R && dz > c - R && dz < d + R)) return true; }
     return Math.abs(x) > 34 || Math.abs(z) > 30;
   }
 
@@ -114,8 +115,8 @@ export class Player {
       if (p.item !== 'hatch') continue;
       const dy = p.p[1] + 0.045, lx = p.q[1] ? -1 : 1, bx = p.p[0], tx = p.p[0] + lx * (p.len! / 2 - 0.45);
       const near = Math.abs(z - p.p[2]) < 1.3;
-      if (near && Math.abs(x - bx) < 1.5 && Math.abs(y - (dy - 2)) < 0.95) opts.push({ label: 'Leiter hochsteigen', to: [p.p[0] - lx * 0.35, dy, p.p[2]], up: true });
-      if (near && Math.abs(y - dy) < 0.3 && Math.abs(x - tx) < 1.2) { const l = +p.key.split(':')[3], sc = scaffoldOf(this.h, p.side!, st.plan.sides[p.side!]!); const zz = l === 1 ? p.p[2] + sgn(p.side!) * 1.1 : p.p[2]; opts.push({ label: 'Leiter hinuntersteigen', to: [bx, l === 1 ? groundY(this.h, bx) : sc.base + (l - 1) * 2 + 0.045, zz], up: false }); }
+      if (near && Math.abs(x - bx) < 1.5 && Math.abs(y - (dy - 2)) < 0.95) opts.push({ ladder: true, label: 'Leiter hochsteigen', to: [p.p[0] - lx * 0.35, dy, p.p[2]], up: true });
+      if (near && Math.abs(y - dy) < 0.3 && Math.abs(x - tx) < 1.2) { const l = +p.key.split(':')[3], sc = scaffoldOf(this.h, p.side!, st.plan.sides[p.side!]!); const zz = l === 1 ? p.p[2] + sgn(p.side!) * 1.1 : p.p[2]; opts.push({ ladder: true, label: 'Leiter hinuntersteigen', to: [bx, l === 1 ? groundY(this.h, bx) : sc.base + (l - 1) * 2 + 0.045, zz], up: false }); }
     }
     const d = this.deckAt(x, z, y), sc = d && this.sc.find((q) => q.side === d.side);
     if (d && sc && d.l === sc.levels && f.eaveY - d.y < 2.2) opts.push({ label: 'Aufs Dach steigen', to: this.roofPoint(d.side, Math.max(-f.half + 0.3, Math.min(f.half - 0.3, x)), 0.35), roof: true, up: true, block: st.released ? undefined : 'Das Gerüst ist noch nicht freigegeben. Erst prüfen, dann aufs Dach.' });

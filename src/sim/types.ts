@@ -81,6 +81,18 @@ export interface Electric {
 
 export interface Stats { broken: number; falls: number; noPpe: number; shocks: number; offcut: number; taken: Partial<Record<Item, number>>; dismantle: number; tripped: number }
 
+export type Bag = Partial<Record<Item, number>>;
+/** at: 0 unten, 1 oben. built zählt die Handgriffe beim Aufstellen, gone heißt beim Gerüstabbau weggeräumt */
+export interface Lift { at: number; dir: -1 | 0 | 1; load: Bag; top: Bag; built: number; gone?: boolean }
+export interface Site {
+  /** aus dem Lager genommen und nachbestellt, je Dachseite */
+  out: Record<Side, Bag>; extra: Record<Side, Bag>;
+  lifts: Record<Side, Lift>;
+  /** Kiste in beiden Händen */
+  carry: { item: Item; n: number } | null;
+  orders: number;
+}
+
 export interface State {
   v: 1; house: string; mode: 'auftrag' | 'frei' | 'uebung';
   time: number; seed: number;
@@ -91,7 +103,10 @@ export interface State {
   hand: HandTile | null;
   laid: LaidTile[];
   lines: Record<string, number>;
-  belt: Partial<Record<Item, number>>;
+  belt: Bag;
+  site: Site;
+  /** verbraucht minus zurückbekommen, damit Rückgängig das Material richtig bucht */
+  flow: Bag;
   ppe: boolean;
   released: boolean; wasReleased: boolean;
   el: Electric;

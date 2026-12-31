@@ -160,6 +160,7 @@ export function report(h: House, st: State): Report {
   if (st.stats.tripped) issues.push({ cat: 'quality', n: st.stats.tripped, pts: 4, text: `${st.stats.tripped} × Schutzabschaltung durch falschen Anschluss` });
   if (plugsBad(st)) issues.push({ cat: 'quality', n: plugsBad(st), pts: 8, text: pl(plugsBad(st), 'Steckverbindung ist', 'Steckverbindungen sind') + ' nicht eingerastet' });
   if (st.stats.broken) issues.push({ cat: 'material', n: st.stats.broken, pts: 5, text: pl(st.stats.broken, 'Dachpfanne zerbrochen', 'Dachpfannen zerbrochen') });
+  if (st.site.orders) issues.push({ cat: 'material', n: st.site.orders, pts: 3, text: pl(st.site.orders, 'Nachlieferung', 'Nachlieferungen') + ' bestellt' });
   const bill = new Map<Item, number>(billOfMaterials(h, st.plan));
   let extra = 0;
   for (const i of ['rail', 'module', 'hook', 'joiner'] as Item[]) extra += Math.max(0, parts(st, i).length - (bill.get(i) ?? 0) - (i === 'hook' ? 4 : 0));

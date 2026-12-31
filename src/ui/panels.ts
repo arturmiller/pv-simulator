@@ -1,29 +1,25 @@
-import { BELTS, CARRY, ITEMS, PHASE_NAME, USES } from '../sim/catalog';
+import { BELTS, ITEMS, PHASE_NAME, USES } from '../sim/catalog';
 import { electric, polarity, usedSides, WIRE_COLOR, WIRE_NAME, WIRES, type Reading } from '../sim/electric';
 import type { Game } from '../sim/game';
 import { fmtKwp } from '../sim/houses';
 import { tasks, type Report } from '../sim/rules';
 import type { Item, Phase, Result, Wire } from '../sim/types';
+import { delivered, STOCKED } from '../sim/yard';
 import { btn, clock, de, el } from './dom';
 
-export function depotPanel(g: Game, gw: Phase, lift: boolean, say: (r: Result) => void, close: () => void): HTMLElement {
-  const root = el('div', 'sheet');
-  const draw = () => {
-    root.innerHTML = '';
-    const top = el('div', 'bar-top');
-    top.append(el('div', '', `<h2>${lift ? 'Materialaufzug' : 'Lagerplatz'}</h2><p class="mute">Material für ${PHASE_NAME[gw]}. Ein Klick nimmt ein Bündel mit.</p>`));
-    const r = el('div', 'tabs'); r.append(btn('Alles zurücklegen', () => { g.st.belt = {}; g.onChange(); draw(); }), btn('Weiter bauen', close, 'main')); top.append(r); root.append(top);
-    const ld = g.load(); root.append(el('p', '', `Traglast ${de(ld, 1)} von ${CARRY}`), el('div', 'load', `<i style="width:${(ld / CARRY) * 100}%"></i>`), el('p'));
-    const grid = el('div', 'depot'), items: Item[] = [];
-    for (const i of BELTS[gw]) { const k = USES[i] ?? i; if (!ITEMS[k].tool && !items.includes(k)) items.push(k); }
-    if (!items.length) grid.append(el('p', 'mute', gw === 'abbau' ? 'Beim Abbau wandern alle Teile von selbst zurück auf den Stapel.' : 'Für diesen Schritt brauchst du kein Material.'));
-    for (const i of items) {
-      const inf = ITEMS[i], c = g.st.belt[i] ?? 0, d = el('div', 'dep', `<b>${inf.name}</b><span class="n">${c}</span><small>${inf.bulk ? `Gewicht ${de(inf.bulk, 1)}` : 'passt an den Gürtel'}</small>`), b = el('div', 'b');
-      b.append(btn(`+ ${inf.pack}`, () => { say(g.take(i)); draw(); }), btn('voll', () => { let res = g.take(i); say(res); while (res.ok) res = g.take(i); draw(); }), btn('zurück', () => { g.putBack(i); draw(); }, '', !c)); d.append(b); grid.append(d);
-    }
-    root.append(grid);
+/** Übersicht: was wo liegt. Nehmen kann man hier nichts, das geht nur auf der Baustelle. */
+export function stockPanel(g: Game, gw: Phase, close: () => void): HTMLElement {
+  const root = el('div', 'sheet'), top = el('div', 'bar-top');
+  top.append(el('div', '', `<h2>Materialübersicht</h2><p class="mute">Nimm Material im Lager mit Linksklick vom Stapel, Rechtsklick legt es zurück. Alles fürs Dach fährt mit dem Aufzug hoch.</p>`), btn('Weiter bauen', close, 'main'));
+  root.append(top);
+  const now = new Set(BELTS[gw].map((i) => USES[i] ?? i)), need = delivered(g.h, g.st), all = STOCKED.filter((i) => g.h.sides.some((s) => need[s][i]) || g.where(i).belt);
+  const table = (title: string, l: Item[]) => {
+    if (!l.length) return;
+    root.append(el('h3', '', title), el('table', 'stock', `<tr><th>Material</th><th>Lager</th><th>Schlitten</th><th>Ladebühne</th><th>Bei dir</th></tr>${l.map((i) => { const w = g.where(i); return `<tr><td>${ITEMS[i].name}</td>${[w.stock, w.load, w.top, w.belt].map((n) => `<td class="${n ? '' : 'zero'}">${n}</td>`).join('')}</tr>`; }).join('')}`));
   };
-  draw(); return root;
+  if (!all.length) root.append(el('p', '', 'Das Lager ist noch leer. Der Transporter liefert, sobald dein Bauplan steht.'));
+  table(`Für ${PHASE_NAME[gw]}`, all.filter((i) => now.has(i))); table('Übriges Material', all.filter((i) => !now.has(i)));
+  return root;
 }
 
 export function electricPanel(g: Game, say: (r: Result) => void, close: () => void): HTMLElement {

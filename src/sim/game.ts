@@ -5,7 +5,8 @@ import { emptyPlan, goodPlan, lines, stringOrder } from './plan';
 import { inspectScaffold } from './rules';
 import { endName, MAX_BAYS, plainScaffold, scaffoldFaults, scaffoldOf } from './scaffold';
 import { hookOffset, hookPos, PAD_H, parts, planLines, railRange, railsOf, scaffolds, screwsOf } from './slots';
-import type { HandTile, House, Issue, Item, Part, Plan, Result, Side, Slot, State, V3 } from './types';
+import { CRATED, delivered, emptySite, firstSide, inStock, isEmpty, LIFT_READY, LIFT_SPEED, LIFT_STEPS, liftGeo, liftShown, loadOf, settle, share, STOCKED, TOP_MAX, type Spot } from './yard';
+import type { Bag, HandTile, House, Issue, Item, Part, Plan, Result, Side, Slot, State, V3 } from './types';
 
 /** Raster der Nase auf der Unterseite: Spalten quer, Reihen in der Tiefe */
 export const NC = 56, NR = 3;
@@ -16,7 +17,7 @@ export const NOTCH = 0.02;
 export function newState(house: string, mode: State['mode'] = 'auftrag'): State {
   const h = houseById(house);
   const st: State = {
-    v: 1, house, mode, time: 0, seed: 1, measured: [], plan: emptyPlan(h), parts: {}, tiles: {}, hand: null, laid: [], lines: {}, belt: {},
+    v: 1, house, mode, time: 0, seed: 1, measured: [], plan: emptyPlan(h), parts: {}, tiles: {}, hand: null, laid: [], lines: {}, belt: {}, site: emptySite(), flow: {},
     ppe: false, released: false, wasReleased: false, power: false, dismantled: false, finished: false, nextId: 1,
     el: { mainOn: true, locked: false, tested: false, wires: {}, dc: {}, dcOn: false, acOn: false, meas: {}, pe: false },
     stats: { broken: 0, falls: 0, noPpe: 0, shocks: 0, offcut: 0, taken: {}, dismantle: 0, tripped: 0 },
@@ -54,7 +55,11 @@ export class Game {
   private undoStack: string[] = [];
   onChange: () => void = () => {};
 
-  constructor(st: State) { this.st = st; this.h = houseById(st.house); }
+  constructor(st: State) {
+    this.st = st; this.h = houseById(st.house);
+    // Spielstände aus der Zeit vor dem sichtbaren Lager
+    st.flow ??= {}; st.site ??= settle(this.h, st);
+  }
 
   snap(): void {
     if (this.creative) return;
@@ -64,8 +69,12 @@ export class Game {
   undo(): Result {
     const s = this.undoStack.pop();
     if (!s) return no('Es gibt nichts zum Rückgängigmachen.');
-    const { time, stats } = this.st;
+    const { time, stats, site, belt, flow } = this.st, gone = (['S', 'N'] as Side[]).map((x) => (JSON.parse(s) as State).site.lifts[x].gone);
     this.st = JSON.parse(s) as State;
+    // Lager und Aufzug bleiben, wie sie sind. Nur das Material des Schritts wandert zurück.
+    const before = this.st.flow;
+    this.st.site = site; this.st.belt = belt; site.lifts.S.gone = gone[0]; site.lifts.N.gone = gone[1];
+    for (const i of STOCKED) { const d = (flow[i] ?? 0) - (before[i] ?? 0); if (d > 0) belt[i] = (belt[i] ?? 0) + d; else if (d < 0) this.withdraw(i, -d); }
     // Zeit und Unfälle lassen sich nicht zurückdrehen
     this.st.time = time;
     Object.assign(this.st.stats, { falls: stats.falls, broken: stats.broken, shocks: stats.shocks, noPpe: stats.noPpe });
@@ -78,20 +87,180 @@ export class Game {
   load(): number { return Object.entries(this.st.belt).reduce((n, [i, c]) => n + ITEMS[i as Item].bulk * (c ?? 0), 0); }
   private use(i: Item): boolean {
     if (!this.creative) { if (this.count(i) < 1) return false; this.st.belt[i]!--; }
+    this.st.flow[i] = (this.st.flow[i] ?? 0) + 1;
     this.st.stats.taken[i] = (this.st.stats.taken[i] ?? 0) + 1;
     return true;
   }
-  take(i: Item): Result {
-    const inf = ITEMS[i], have = this.st.belt[i] ?? 0;
+  // --- Lager und Aufzug ---
+  private toStock(i: Item, n: number, side: Side): void { const o = this.st.site.out[side]; o[i] = (o[i] ?? 0) - n; }
+  /** Holt Material zurück, das ein rückgängig gemachter Ausbau freigegeben hatte */
+  private withdraw(i: Item, n: number): void {
+    const { belt, site } = this.st, sides = this.h.sides;
+    const bags: Bag[] = [belt, ...sides.flatMap((s) => [site.lifts[s].top, site.lifts[s].load])];
+    if (SCAFFOLD.includes(i)) for (const s of sides) { const k = Math.min(n, inStock(this.h, this.st, s, i)); if (k > 0) { this.toStock(i, -k, s); n -= k; } }
+    for (const b of bags) { const k = Math.min(n, b[i] ?? 0); if (k > 0) { b[i] = b[i]! - k; n -= k; } }
+    if (n > 0) this.toStock(i, -n, firstSide(this.h, this.st));
+  }
+  /** Ein ausgebautes Teil geht an den Gürtel, sonst dorthin, wo sein Stapel liegt */
+  private giveBack(i: Item, side: Side | undefined, n = 1, belt = true): void {
+    const { st } = this, s = side ?? firstSide(this.h, st), l = st.site.lifts[s];
+    if (!STOCKED.includes(i)) return;
+    st.flow[i] = (st.flow[i] ?? 0) - n;
+    if (belt && (st.belt[i] ?? 0) + n <= ITEMS[i].max && this.load() + ITEMS[i].bulk * n <= CARRY) st.belt[i] = (st.belt[i] ?? 0) + n;
+    else if ((i === 'module' || i === 'rail' || CRATED.includes(i)) && liftShown(st, s)) l.top[i] = (l.top[i] ?? 0) + n;
+    else this.toStock(i, n, s);
+  }
+  /** Wo liegt noch etwas davon? */
+  where(i: Item): { stock: number; load: number; top: number; belt: number } {
+    const { st, h } = this, sum = (f: (s: Side) => number) => h.sides.reduce((a, s) => a + f(s), 0);
+    return { stock: sum((s) => inStock(h, st, s, i)), load: sum((s) => st.site.lifts[s].load[i] ?? 0), top: sum((s) => st.site.lifts[s].top[i] ?? 0), belt: (st.belt[i] ?? 0) + (st.site.carry?.item === i ? st.site.carry.n : 0) };
+  }
+  whereText(i: Item): string {
+    const w = this.where(i), l = [w.stock && `${w.stock} im Lager`, w.load && `${w.load} auf dem Schlitten`, w.top && `${w.top} auf der Ladebühne`].filter(Boolean);
+    return l.length ? `Es gibt noch ${l.join(', ')}.` : 'Das Lager ist leer. Ein Klick auf den leeren Platz bestellt nach.';
+  }
+  /** Warum man so nicht auf die Leiter darf */
+  ladderBlock(): string | undefined {
+    if (this.creative) return undefined;
+    const c = this.st.site.carry, i = c ? c.item : (['module', 'rail'] as Item[]).find((x) => this.count(x) > 0);
+    return i && `${c ? `Kiste ${ITEMS[i].name}` : ITEMS[i].name} passt nicht auf die Leiter. Das gehört auf den Schlitten des Aufzugs.`;
+  }
+  take(i: Item, side: Side = firstSide(this.h, this.st)): Result {
+    const inf = ITEMS[i], { st, h } = this, have = st.belt[i] ?? 0, stock = inStock(h, st, side, i);
     if (inf.tool) return no('Werkzeuge hast du immer dabei.');
-    if (have >= inf.max) return no(`Mehr als ${inf.max} passen nicht an den Gürtel.`);
-    let n = Math.min(inf.pack, inf.max - have);
+    if (st.site.carry) return no('Du trägst schon eine Kiste. Stell sie erst ab.');
+    if (stock < 1) return no(`${inf.name}: Hier ist nichts mehr.`);
+    if (CRATED.includes(i)) {
+      if (this.load() > CARRY / 2) return no('Du hast die Hände voll. Leg erst etwas zurück.');
+      st.site.carry = { item: i, n: stock }; this.toStock(i, -stock, side);
+      return this.done(ok(`Kiste ${inf.name}, ${stock} Stück`, 'pick'));
+    }
+    if (have >= inf.max) return no(`Mehr als ${inf.max} kannst du nicht tragen.`);
+    let n = Math.min(inf.pack, inf.max - have, stock);
     if (inf.bulk > 0) n = Math.min(n, Math.floor((CARRY - this.load()) / inf.bulk));
-    if (n < 1) return no('Das ist zu schwer. Leg erst etwas zurück.');
+    if (n < 1) return no('Das ist zu schwer. Leg erst etwas zurück (Rechtsklick auf den Stapel).');
+    st.belt[i] = have + n; this.toStock(i, -n, side);
+    return this.done(ok(`${n} × ${inf.name}`, 'pick'));
+  }
+  putBack(i: Item, side: Side = firstSide(this.h, this.st)): Result {
+    const { st } = this, c = st.site.carry;
+    if (c) { this.toStock(c.item, c.n, side); st.site.carry = null; return this.done(ok('Kiste zurückgestellt', 'thud')); }
+    const n = st.belt[i] ?? 0;
+    if (!n) return no(`Du hast hiervon nichts dabei: ${ITEMS[i].name}.`);
+    delete st.belt[i]; this.toStock(i, n, side);
+    return this.done(ok(`${n} × ${ITEMS[i].name} zurückgelegt`, 'thud'));
+  }
+  /** Nachlieferung, wenn von einer Sorte nirgends mehr etwas liegt. Kostet Punkte beim Material. */
+  order(i: Item, side: Side): Result {
+    const { st } = this, w = this.where(i);
+    if (w.stock + w.load + w.top + w.belt > 0) return no(`${ITEMS[i].name}: ${w.belt ? 'Du hast noch welche dabei.' : this.whereText(i)}`);
+    const n = Math.max(1, ITEMS[i].pack), e = st.site.extra[side];
+    // Fehlbestände aus alten Spielständen gleich mit ausgleichen
+    const short = Math.max(0, (st.site.out[side][i] ?? 0) - (delivered(this.h, st)[side][i] ?? 0) - (e[i] ?? 0));
+    e[i] = (e[i] ?? 0) + short + n; st.site.orders++;
+    return this.done(ok(`Der Transporter bringt ${n} × ${ITEMS[i].name}. Das kostet Punkte beim Material.`, 'thud'));
+  }
+  private liftFit(i: Item, load: Bag): number { return Math.floor((1 - loadOf(load) + 1e-6) / share(i)); }
+  /** Hände auf den Schlitten: erst die Kiste, sonst Modul oder Schienen */
+  private ontoSled(side: Side): Result {
+    const { st } = this, l = st.site.lifts[side], c = st.site.carry;
+    const full = no('Der Schlitten ist voll. Schick ihn erst hoch.');
+    if (c) {
+      if (!l.load[c.item] && this.liftFit(c.item, l.load) < 1) return full;
+      l.load[c.item] = (l.load[c.item] ?? 0) + c.n; st.site.carry = null;
+      return this.done(ok(`Kiste ${ITEMS[c.item].name} liegt auf dem Schlitten`, 'thud'));
+    }
+    const i = (['module', 'rail'] as Item[]).find((x) => (st.belt[x] ?? 0) > 0);
+    if (!i) return no('Nimm erst etwas aus dem Lager.');
+    const n = Math.min(st.belt[i]!, this.liftFit(i, l.load)); if (n < 1) return full;
+    l.load[i] = (l.load[i] ?? 0) + n; st.belt[i]! -= n;
+    return this.done(ok(`${n} × ${ITEMS[i].name} auf dem Schlitten, ${Math.round(loadOf(l.load) * 100)} % voll`, 'thud'));
+  }
+  /** Oben aus Kiste oder Stapel an den Gürtel */
+  private fill(bag: Bag, i: Item): Result {
+    const inf = ITEMS[i], have = this.st.belt[i] ?? 0, crate = CRATED.includes(i);
+    let n = Math.min(bag[i] ?? 0, inf.max - have, crate ? 999 : inf.pack);
+    if (inf.bulk > 0) n = Math.min(n, Math.floor((CARRY - this.load()) / inf.bulk));
+    if (n < 1) return no(have >= inf.max ? `Mehr als ${inf.max} passen nicht an den Gürtel.` : 'Du hast die Hände voll.');
+    bag[i]! -= n; if (!bag[i]) delete bag[i];
     this.st.belt[i] = have + n;
     return this.done(ok(`${n} × ${inf.name}`, 'pick'));
   }
-  putBack(i: Item): Result { delete this.st.belt[i]; return this.done(ok()); }
+  useSpot(s: Spot): Result {
+    const { st } = this, l = st.site.lifts[s.side], i = s.item, busy = !!st.site.carry || !!st.belt.module || !!st.belt.rail;
+    switch (s.kind) {
+      case 'stock': return st.site.carry ? this.putBack(i!, s.side) : s.n ? this.take(i!, s.side) : this.order(i!, s.side);
+      case 'build': l.built++; return this.done(ok(l.built === LIFT_READY - 1 ? 'Der Schlitten hängt. Mach am Schaltkasten die Probefahrt.' : LIFT_STEPS[s.n], 'clank'));
+      case 'switch': return this.ride(s.side);
+      case 'sled': {
+        if (!s.up && busy) return this.ontoSled(s.side);
+        const item = i ?? (Object.keys(l.load) as Item[]).find((x) => l.load[x]);
+        if (!item) return no(s.up ? 'Der Schlitten ist leer.' : 'Der Schlitten ist leer. Leg etwas aus dem Lager darauf.');
+        if (s.up || !CRATED.includes(item)) return this.fill(l.load, item);
+        if (this.load() > CARRY / 2) return no('Du hast die Hände voll.');
+        st.site.carry = { item, n: l.load[item]! }; delete l.load[item];
+        return this.done(ok(`Kiste ${ITEMS[item].name}`, 'pick'));
+      }
+      default: return i ? this.fill(l.top, i) : this.ontoTop(s.side);
+    }
+  }
+  /** Rechtsklick: zurücklegen, unten den ganzen Schlitten ausräumen, oben alles wieder aufladen */
+  clearSpot(s: Spot): Result {
+    const { st } = this, l = st.site.lifts[s.side];
+    if (s.kind === 'stock') return this.putBack(s.item!, s.side);
+    if (s.kind === 'sled' && !s.up) {
+      if (isEmpty(l.load)) return no('Der Schlitten ist leer.');
+      for (const [i, n] of Object.entries(l.load)) this.toStock(i as Item, n!, s.side);
+      l.load = {}; return this.done(ok('Schlitten ausgeräumt, alles liegt wieder im Lager', 'thud'));
+    }
+    if (s.kind === 'sled') return st.belt.module || st.belt.rail ? this.ontoSled(s.side) : no('Du hast kein Modul und keine Schiene dabei.');
+    if (s.kind === 'top') {
+      if (l.at < 1 || l.dir) return no('Hol erst den Schlitten nach oben.');
+      let k = 0;
+      for (const i of STOCKED) if (l.top[i]) {
+        const n = CRATED.includes(i) ? (l.load[i] || this.liftFit(i, l.load) > 0 ? l.top[i]! : 0) : Math.min(l.top[i]!, this.liftFit(i, l.load));
+        if (n > 0) { l.load[i] = (l.load[i] ?? 0) + n; l.top[i]! -= n; k++; if (!l.top[i]) delete l.top[i]; }
+      }
+      return k ? this.done(ok(isEmpty(l.top) ? 'Alles liegt auf dem Schlitten' : 'Der Schlitten ist voll, der Rest kommt mit der nächsten Fahrt', 'thud')) : no(isEmpty(l.top) ? 'Die Ladebühne ist leer.' : 'Der Schlitten ist voll.');
+    }
+    return no('Hier gibt es nichts zurückzulegen.');
+  }
+  /** Ein Stück vom Schlitten auf die Ladebühne */
+  private ontoTop(side: Side): Result {
+    const { st } = this, l = st.site.lifts[side];
+    const held = (['module', 'rail'] as Item[]).find((x) => (st.belt[x] ?? 0) > 0), room = (i: Item) => (TOP_MAX[i] ?? Infinity) - (CRATED.includes(i) ? 0 : l.top[i] ?? 0);
+    const from = held ? st.belt : l.load, i = held ?? (l.at === 1 && !l.dir ? STOCKED.filter((x) => l.load[x]).sort((a, b) => +(room(b) > 0) - +(room(a) > 0) || share(a) - share(b))[0] : undefined);
+    if (!i) return no(l.at === 1 ? 'Der Schlitten ist leer.' : 'Hol erst den Schlitten nach oben.');
+    const n = Math.min(from[i]!, room(i), i === 'module' ? 1 : Infinity);
+    if (n < 1) return no(`Auf die Ladebühne passen höchstens ${TOP_MAX[i]} × ${ITEMS[i].name}.`);
+    l.top[i] = (l.top[i] ?? 0) + n; from[i]! -= n; if (!from[i]) delete from[i];
+    return this.done(ok(`${CRATED.includes(i) ? 'Kiste' : `${n} ×`} ${ITEMS[i].name} abgestellt`, 'thud'));
+  }
+  ride(side: Side): Result {
+    const l = this.st.site.lifts[side];
+    if (l.dir) return no('Der Schlitten fährt noch.');
+    if (!this.st.released) return no('Der Aufzug steht still, bis das Gerüst wieder freigegeben ist.');
+    l.dir = l.at < 0.5 ? 1 : -1;
+    return this.done(ok(undefined, 'switch'));
+  }
+  /** Bewegt die Schlitten. Meldet, wer gerade angekommen ist. */
+  tick(dt: number): { moving: boolean; arrived: { side: Side; up: boolean; ready: boolean }[] } {
+    const arrived: { side: Side; up: boolean; ready: boolean }[] = []; let moving = false;
+    for (const side of this.h.sides) {
+      const l = this.st.site.lifts[side]; if (!l.dir) continue;
+      const g = liftGeo(this.h, this.st, side); if (!g) { l.dir = 0; continue; }
+      l.at = Math.max(0, Math.min(1, l.at + (l.dir * dt * LIFT_SPEED) / g.len)); moving = true;
+      if (l.at === 0 || l.at === 1) { const ready = l.built === LIFT_READY - 1; if (ready) l.built = LIFT_READY; l.dir = 0; arrived.push({ side, up: l.at === 1, ready }); this.onChange(); }
+    }
+    return { moving, arrived };
+  }
+  /** Übungsmodus: Material für einen Bauabschnitt steht schon oben */
+  stageTop(items: Item[]): void {
+    for (const s of this.h.sides) for (const i of items) {
+      const n = Math.min(inStock(this.h, this.st, s, i), TOP_MAX[i] ?? Infinity), t = this.st.site.lifts[s].top;
+      if (n > 0) { t[i] = (t[i] ?? 0) + n; this.toStock(i, -n, s); }
+    }
+  }
 
   measure(key: string): Result {
     const m = measurePoints(this.h).find((x) => x.key === key);
@@ -102,10 +271,11 @@ export class Game {
 
   /** Warum sich hier gerade nichts setzen lässt. Vorschau und Klick fragen beide hier nach, damit Grün immer heißt: Es geht. */
   blocker(s: Slot): string | undefined {
+    if (this.st.site.carry && !this.creative) return 'Du trägst eine Kiste. Stell sie erst ab.';
     if (s.err || s.item === 'sign') return s.err;
     if (s.item === 'shim') return this.count('shim') < 1 ? 'Keine Plättchen mehr dabei.' : undefined;
     if (s.key in this.st.parts) return 'Hier sitzt schon ein Teil.';
-    if (!ITEMS[s.item].tool && s.item !== 'hole' && this.count(s.item) < 1) return `${ITEMS[s.item].name}: nichts mehr dabei. Nachschub gibt es am ${this.st.wasReleased ? 'Materialaufzug oder am ' : ''}Lagerplatz (F).`;
+    if (!ITEMS[s.item].tool && s.item !== 'hole' && this.count(s.item) < 1) return `${ITEMS[s.item].name}: nichts mehr dabei. ${this.whereText(s.item)}`;
     return undefined;
   }
   place(s: Slot, opt: { loose?: boolean } = {}): Result {
@@ -216,8 +386,13 @@ export class Game {
     if ((p.item === 'tbolt' || p.item === 'endc' || p.item === 'midc') && (p.nm ?? 0) > 0) { this.snap(); p.nm = 0; return this.done(ok('Gelöst', 'ratchet')); }
     const dep = this.dependents(p);
     if (dep.length) return no(`Erst abbauen, was daran hängt: ${[...new Set(dep.map((d) => ITEMS[d.item].name))].slice(0, 3).join(', ')}`);
+    // Der Aufzug lehnt am Gerüst. Vor dem Abbau muss er leer und unten sein.
+    const s = p.side, clear = st.power && !!s && SCAFFOLD.includes(p.item) && liftShown(st, s) && !this.creative, l = s && st.site.lifts[s];
+    if (clear && l && (!isEmpty(l.top) || !isEmpty(l.load) || l.at > 0 || l.dir)) return no(!isEmpty(l.top) ? 'Erst das Restmaterial von der Ladebühne nach unten bringen: Rechtsklick auf die Ladebühne lädt es auf den Schlitten.' : l.at > 0 ? 'Erst den Schlitten nach unten schicken.' : 'Erst den Schlitten ausräumen: Rechtsklick auf den Schlitten.');
     this.snap();
+    if (st.power && s && SCAFFOLD.includes(p.item)) st.site.lifts[s].gone = true;
     delete st.parts[p.key];
+    if (p.shims) this.giveBack('shim', s, p.shims, !this.creative);
     let msg: string | undefined = `${ITEMS[p.item].name} ausgebaut`;
     if (p.item === 'vent') st.tiles[p.line!] = { out: true };
     if (SCAFFOLD.includes(p.item)) {
@@ -228,7 +403,8 @@ export class Game {
       if (st.released) { st.released = false; msg = 'Das Gerüst ist verändert. Die Freigabe ist erloschen.'; }
       delete st.parts[`sign:${p.side}`];
       if (st.wasReleased && !Object.values(st.parts).some((x) => SCAFFOLD.includes(x.item))) { st.dismantled = true; msg = 'Das Gerüst ist komplett abgebaut.'; }
-    } else if (!ITEMS[p.item].tool && this.load() + ITEMS[p.item].bulk <= CARRY) st.belt[p.item] = Math.min(ITEMS[p.item].max, (st.belt[p.item] ?? 0) + 1);
+    }
+    this.giveBack(p.item, s, 1, !this.creative && !st.power);
     return this.done(ok(msg, 'clank'));
   }
 
@@ -240,7 +416,7 @@ export class Game {
     this.st.plan = p;
     this.onChange();
   }
-  private drop(f: (p: Part) => boolean): void { for (const p of Object.values(this.st.parts)) if (f(p)) delete this.st.parts[p.key]; }
+  private drop(f: (p: Part) => boolean): void { for (const p of Object.values(this.st.parts)) if (f(p)) { delete this.st.parts[p.key]; this.giveBack(p.item, p.side, 1, false); } }
 
   /** Baut an zu kurzen Enden des stehenden Gerüsts ein Feld an. Die neuen Teile setzt man danach selbst. */
   extendScaffold(side: Side): Result {
@@ -391,17 +567,17 @@ export class Game {
   }
   spareTile(): Result {
     if (this.st.hand) return no('Du hast schon eine Pfanne in der Hand.');
-    if (!this.use('tile')) return no('Keine Ersatzpfanne dabei. Nachschub gibt es am Lagerplatz (F).');
+    if (!this.use('tile')) return no(`Keine Ersatzpfanne dabei. ${this.whereText('tile')}`);
     this.st.hand = newTile();
     return this.done(ok('Ersatzpfanne in der Hand', 'tile'));
   }
   addShim(key: string, d: number): Result {
     const hk = this.st.parts[key];
     if (screwsOf(this.st, hk).some((s) => (s.tight ?? 0) >= 1)) return no('Der Haken ist schon festgeschraubt.');
-    if (d > 0 && !this.use('shim')) return no('Keine Plättchen dabei. Nachschub gibt es am Lagerplatz (F).');
+    if (d > 0 && !this.use('shim')) return no(`Keine Plättchen dabei. ${this.whereText('shim')}`);
     if (d < 0 && !hk.shims) return no('Hier liegt kein Plättchen.');
     hk.shims = (hk.shims ?? 0) + d;
-    if (d < 0) this.st.belt.shim = (this.st.belt.shim ?? 0) + 1;
+    if (d < 0) this.giveBack('shim', hk.side);
     return this.done(ok(`Luft zwischen Bügel und Ziegel: ${hookGap(hk)} mm`, 'tick'));
   }
 

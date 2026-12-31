@@ -8,7 +8,8 @@ import { cells, defaultRails, emptyPlan, goodPlan, moduleCount, planErrors, plan
 import { inspectPv, inspectScaffold, phaseOf, report, tasks } from '../src/sim/rules';
 import { hookSlot, parts, pick, scaffoldOf, slots } from '../src/sim/slots';
 import { scaffoldFaults } from '../src/sim/scaffold';
-import type { ScaffoldPlan, Side, V3 } from '../src/sim/types';
+import { CRATED, delivered, inStock, LIFT_READY, liftGeo, loadOf, pickSpot, pile, spots, STOCKED, type Spot } from '../src/sim/yard';
+import type { Item, ScaffoldPlan, Side, V3 } from '../src/sim/types';
 
 const built = (id: string, ph: Parameters<typeof autobuild>[1]) => { const g = new Game(newState(id, 'uebung')); autobuild(g, ph); return g; };
 
@@ -252,11 +253,100 @@ describe('Spielstand', () => {
     expect(report(copy.h, copy.st).issues.length).toBe(report(f.h, f.st).issues.length);
   });
   it('trägt nicht mehr als die Traglast', () => {
-    const g = new Game(newState('garage')); for (let i = 0; i < 9; i++) g.take('frame'); expect(g.load()).toBeLessThanOrEqual(8); expect(g.take('module').ok).toBe(false);
+    const g = new Game(newState('garage', 'uebung')); for (let i = 0; i < 9; i++) g.take('frame'); expect(g.count('frame')).toBe(4); expect(g.load()).toBeLessThanOrEqual(8); expect(g.take('module').ok).toBe(false);
   });
   it('wählt den Einrastpunkt unter dem Fadenkreuz', () => {
     const g = new Game(newState('garage', 'uebung')), h = g.h, sc = scaffoldOf(h, 'S', g.st.plan.sides.S!);
     const eye: V3 = [sc.x[1], 1.65, sc.outer + 1.5], t: V3 = [sc.x[1], 0, sc.outer], d = [t[0] - eye[0], t[1] - eye[1], t[2] - eye[2]], n = Math.hypot(...d);
     expect(pick(slots(h, g.st, 'pad'), eye, [d[0] / n, d[1] / n, d[2] / n])!.key).toBe('pad:S:1:1');
+  });
+});
+
+describe('Lager und Aufzug', () => {
+  const at = (g: Game, key: string): Spot => { const s = spots(g.h, g.st).find((x) => x.key === key); if (!s) throw new Error(`${key} fehlt`); return s; };
+  const ride = (g: Game, side: Side = 'S') => { expect(g.ride(side).ok).toBe(true); let t = 0; while (g.tick(0.05).moving && t < 60) t += 0.05; return t; };
+  /** Alles, was es von einem Material gibt, egal wo */
+  const sum = (g: Game, i: Item) => { const w = g.where(i); return w.stock + w.load + w.top + w.belt + parts(g.st, i).length + (i === 'shim' ? parts(g.st, 'hook').reduce((a, h) => a + (h.shims ?? 0), 0) : 0); };
+  const all = (g: Game) => STOCKED.map((i) => sum(g, i));
+
+  it.each(HOUSES.map((h) => [h.id] as const))('liefert für %s genug für den ganzen Plan', (id) => {
+    const g = built(id, 'elektrik');
+    for (const side of g.h.sides) for (const i of STOCKED) expect([i, (delivered(g.h, g.st)[side][i] ?? 0) >= (g.st.site.out[side][i] ?? 0)]).toEqual([i, true]);
+  });
+  it('macht den Stapel kleiner und beim Zurücklegen wieder größer', () => {
+    const g = new Game(newState('garage', 'uebung')), n = inStock(g.h, g.st, 'S', 'frame');
+    g.useSpot(at(g, 'stock:S:frame')); expect(inStock(g.h, g.st, 'S', 'frame')).toBe(n - 2);
+    expect(pile(g.h, 'S', 'frame', n - 2).poses.length).toBe(n - 2);
+    g.clearSpot(at(g, 'stock:S:frame')); expect(inStock(g.h, g.st, 'S', 'frame')).toBe(n);
+  });
+  it('bringt Dachmaterial nur mit dem Aufzug nach oben', () => {
+    const g = built('garage', 'geruest'), n = all(g);
+    g.useSpot(at(g, 'stock:S:hook')); expect(g.count('hook')).toBe(0); expect(g.st.site.carry!.item).toBe('hook'); expect(g.ladderBlock()).toBeTruthy();
+    g.useSpot(at(g, 'sled:S')); expect(g.st.site.carry).toBeNull(); expect(g.ladderBlock()).toBeUndefined();
+    expect(ride(g)).toBeGreaterThan(3); expect(at(g, 'sled:S:hook').up).toBe(true);
+    g.useSpot(at(g, 'sled:S:hook')); expect(g.count('hook')).toBe(26);
+    g.st.belt.hook = 0; g.st.site.lifts.S.load.hook = 26; g.useSpot(at(g, 'top:S')); expect(g.st.site.lifts.S.top.hook).toBe(26);
+    expect(all(g)).toEqual(n);
+  });
+  it('fasst vier Module je Fahrt und vier auf der Ladebühne', () => {
+    const g = built('garage', 'schienen');
+    for (let i = 0; i < 4; i++) { expect(g.useSpot(at(g, 'stock:S:module')).ok).toBe(true); expect(g.ladderBlock()).toBeTruthy(); expect(g.useSpot(at(g, 'sled:S')).ok).toBe(true); }
+    expect(loadOf(g.st.site.lifts.S.load)).toBe(1); g.useSpot(at(g, 'stock:S:module')); expect(g.useSpot(at(g, 'sled:S')).ok).toBe(false); g.clearSpot(at(g, 'stock:S:module'));
+    ride(g); for (let i = 0; i < 4; i++) g.useSpot(at(g, 'top:S')); expect(g.st.site.lifts.S.top.module).toBe(4);
+    g.st.site.lifts.S.load.module = 1; expect(g.useSpot(at(g, 'top:S')).ok).toBe(false);
+  });
+  it('stellt den Aufzug in sechs Handgriffen auf', () => {
+    const g = new Game(newState('garage', 'uebung')); autobuild(g, 'geruest', false);
+    for (const s of slots(g.h, g.st, 'sign')) g.release('S', s);
+    expect(g.st.site.lifts.S.built).toBe(0);
+    for (let i = 0; i < 5; i++) g.useSpot(at(g, 'build:S'));
+    expect(spots(g.h, g.st).some((s) => s.kind === 'sled')).toBe(false);
+    ride(g); expect(g.st.site.lifts.S.built).toBe(LIFT_READY); expect(at(g, 'sled:S').up).toBe(true);
+  });
+  it('steht ohne gültige Freigabe still und behält die Ladung', () => {
+    const g = built('garage', 'geruest'); g.useSpot(at(g, 'stock:S:screw')); g.useSpot(at(g, 'sled:S'));
+    g.remove(parts(g.st, 'net')[0]); expect(g.st.released).toBe(false); expect(g.ride('S').ok).toBe(false); expect(g.st.site.lifts.S.load.screw).toBeGreaterThan(0);
+  });
+  it('bucht Material bei Rückgängig, Ausbau und Abräumen richtig', () => {
+    const g = new Game(newState('garage', 'uebung')), n = all(g);
+    g.take('pad'); g.place(slots(g.h, g.st, 'pad')[0]); g.take('spindle'); g.place(slots(g.h, g.st, 'spindle').find((s) => !s.err)!); expect(all(g)).toEqual(n);
+    g.undo(); expect(all(g)).toEqual(n); g.undo(); expect(parts(g.st, 'pad').length).toBe(0); expect(all(g)).toEqual(n);
+    const b = built('garage', 'geruest'), m = all(b); b.remove(parts(b.st, 'net')[0]); expect(all(b)).toEqual(m); b.undo(); expect(parts(b.st, 'net').length).toBe(3); expect(all(b)).toEqual(m);
+    const c = new Game(newState('garage', 'uebung')); autobuild(c, 'geruest', false); const k = all(c); c.clearScaffold('S'); expect(all(c)).toEqual(k); c.undo(); expect(all(c)).toEqual(k);
+  });
+  it('bestellt nur nach, wenn nirgends mehr etwas liegt, und zieht dafür Punkte ab', () => {
+    const g = built('garage', 'module'), i: Item = 'module';
+    expect(inStock(g.h, g.st, 'S', i)).toBe(0); g.st.belt.module = 1; expect(g.useSpot(at(g, 'stock:S:module')).ok).toBe(false); g.st.belt.module = 0;
+    expect(g.useSpot(at(g, 'stock:S:module')).ok).toBe(true); expect(inStock(g.h, g.st, 'S', i)).toBe(1);
+    expect(report(g.h, g.st).issues.some((x) => x.cat === 'material' && x.text.includes('Nachlieferung'))).toBe(true);
+  });
+  it('verlangt vor dem Gerüstabbau einen leeren Aufzug und räumt Teile sichtbar ins Lager', () => {
+    const g = built('garage', 'elektrik'), l = g.st.site.lifts.S, net = parts(g.st, 'net')[0];
+    l.top = { screw: 3 }; expect(g.remove(net).ok).toBe(false);
+    ride(g); g.clearSpot(at(g, 'top:S')); expect(l.load.screw).toBe(3); expect(g.remove(net).ok).toBe(false);
+    ride(g); g.clearSpot(at(g, 'sled:S')); expect(g.remove(net).ok).toBe(true);
+    expect(inStock(g.h, g.st, 'S', 'net')).toBe(1); expect(spots(g.h, g.st).some((s) => s.kind !== 'stock')).toBe(false);
+  });
+  it('gibt jeder Dachseite des Altbaus ihr Lager und ihren Aufzug', () => {
+    const g = built('altbau', 'schienen');
+    for (const s of ['S', 'N'] as const) { expect(at(g, `stock:${s}:module`).n).toBe(15); expect(Math.sign(at(g, `stock:${s}:module`).box.min[2])).toBe(s === 'S' ? 1 : -1); expect(at(g, `sled:${s}`)).toBeTruthy(); }
+    g.useSpot(at(g, 'stock:N:module')); g.useSpot(at(g, 'sled:N')); ride(g, 'N'); expect(g.st.site.lifts.N.at).toBe(1); expect(g.st.site.lifts.S.at).toBe(0);
+  });
+  it('übernimmt Spielstände aus der Zeit vor dem Lager', () => {
+    const old = JSON.parse(JSON.stringify(built('efh', 'haken').st)); delete old.site; delete old.flow; old.belt = { rail: 2, screw: 11 };
+    const g = new Game(old); expect(g.count('rail')).toBe(2); expect(g.st.site.lifts.S.built).toBe(LIFT_READY);
+    expect(inStock(g.h, g.st, 'S', 'module')).toBe(16); expect(inStock(g.h, g.st, 'S', 'frame')).toBe(0); expect(inStock(g.h, g.st, 'S', 'rail')).toBe(17);
+  });
+  it('lässt jeden Stapel und jede Kiste vom Weg aus anklicken', () => {
+    for (const h of HOUSES) {
+      const g = built(h.id, 'geruest'), fresh = new Game(newState(h.id, 'uebung'));
+      for (const x of [g, fresh]) for (const s of spots(h, x.st).filter((q) => q.kind === 'stock' && q.n)) {
+        const c = [0, 1, 2].map((k) => (s.box.min[k] + s.box.max[k]) / 2), z = Math.sign(c[2]);
+        const seen = [-1.55, 1.3, 4].some((dz) => [-0.5, 0, 0.5].some((dx) => { const back = Math.abs(c[2]) > h.D / 2 + 6.5, e: V3 = [c[0] + dx, s.box.min[1] + 1.5, z * (h.D / 2 + 5.2 + (back ? Math.max(1.3, dz) : dz))], d = c.map((v, k) => v - e[k]), n = Math.hypot(...d); return pickSpot(spots(h, x.st), e, d.map((v) => v / n) as V3, 3.3)?.key === s.key; }));
+        expect([h.id, s.key, seen]).toEqual([h.id, s.key, true]);
+      }
+      expect(liftGeo(h, g.st, 'S')).toBeTruthy();
+    }
+    expect(CRATED.length).toBe(12);
   });
 });
