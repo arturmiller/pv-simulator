@@ -2,6 +2,7 @@ import { electric, usedSides, WIRES } from './electric';
 import { cellX, NC, NOTCH, NR, type Game } from './game';
 import { armLocal, colAt, rafters, roofOf, toWorld } from './geometry';
 import { plannedHooks, STOCK } from './plan';
+import { settle } from './yard';
 import { planLines, railRange, railsOf, parts, slots, hookSlot, ventSlot } from './slots';
 import type { Item, Phase, Slot } from './types';
 
@@ -76,7 +77,7 @@ export function autobuild(g: Game, upTo: Phase, release = true, from: Phase = 'g
       g.remove(p);
     }
   }
-  st.stats.taken = {};
+  st.stats.taken = {}; st.belt = {}; st.flow = {}; st.site = settle(h, st);
   g.creative = was; g.onChange = cb; g.onChange();
 }
 

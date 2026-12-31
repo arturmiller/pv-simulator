@@ -48,7 +48,7 @@ export class Sfx {
       default: break;
     }
   }
-  loop(name: 'drill' | 'hammer' | 'flex' | 'grind' | 'rain' | 'ratchet', on: boolean): void {
+  loop(name: 'drill' | 'hammer' | 'flex' | 'grind' | 'rain' | 'ratchet' | 'lift', on: boolean): void {
     const have = this.loops.get(name);
     if (!this.ctx || !on) { if (have) { have.g.gain.setTargetAtTime(0, this.ctx!.currentTime, 0.05); setTimeout(have.stop, 250); this.loops.delete(name); } return; }
     if (have) return;
@@ -59,6 +59,7 @@ export class Sfx {
     if (name === 'hammer') { osc(38, 'square', 0.5); osc(150, 'sawtooth', 0.14); noise(900, 0.7, 0.5); }
     if (name === 'flex') { osc(410, 'sawtooth', 0.07); osc(823, 'sawtooth', 0.04); noise(4200, 1, 0.1); }
     if (name === 'grind') { noise(5200, 0.8, 0.8); noise(2400, 2, 0.4); osc(290, 'sawtooth', 0.09); }
+    if (name === 'lift') { osc(62, 'sawtooth', 0.12); osc(124, 'triangle', 0.12); noise(700, 1.5, 0.08); }
     if (name === 'rain') noise(2600, 0.3, 0.5);
     if (name === 'ratchet') { osc(13, 'square', 0.25); noise(2700, 4, 0.12); }
     g.gain.setTargetAtTime(1, c.currentTime, 0.03);

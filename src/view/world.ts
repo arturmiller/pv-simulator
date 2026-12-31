@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { groundY, hash, hasTile, colCenter, rafters, RAFTER_W, roofOf, roofQ, sgn, tileKey, toWorld } from '../sim/geometry';
-import { cableEnd, eDist, scaffolds } from '../sim/slots';
+import { cableEnd, eDist } from '../sim/slots';
 import type { House, Side, State, V3 } from '../sim/types';
 import { canvasTex, Geo, noiseTex, tileGeometry, TILE_LEN, TILE_ZL, TILE_ZU } from './geo';
 
 const vc = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
 
-/** Haus, Gelände, Lagerplatz und Dachpfannen */
+/** Haus, Gelände und Dachpfannen */
 export class World {
   readonly scene = new THREE.Scene();
   readonly sun: THREE.DirectionalLight;
@@ -18,7 +18,6 @@ export class World {
   private rain: THREE.LineSegments | null = null;
   private leakGroup = new THREE.Group();
   private hemi: THREE.HemisphereLight;
-  depot: V3;
   constructor(readonly h: House) {
     const s = this.scene;
     s.background = skyTex(); s.fog = new THREE.Fog('#cfe0ea', 60, 190);
@@ -29,8 +28,7 @@ export class World {
     this.sun.shadow.mapSize.set(2048, 2048); this.sun.shadow.bias = -0.0004; this.sun.shadow.normalBias = 0.025;
     s.add(this.sun);
     this.tileMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.78 });
-    this.depot = [0, groundY(h, 0), h.D / 2 + 6.4];
-    this.ground(); this.house(); this.depotMesh();
+    this.ground(); this.house();
     this.tiles = { S: this.tileMesh('S'), N: this.tileMesh('N') };
     s.add(this.extra, this.laid, this.leakGroup);
   }
@@ -48,7 +46,7 @@ export class World {
     };
     plane(320, 320, 2, new THREE.MeshStandardMaterial({ map: noiseTex('#7c9a52', 0.16, 256, [70, 70]), roughness: 1 }), -0.012);
     plane(h.L + 7, h.D + 6, 2, new THREE.MeshStandardMaterial({ map: noiseTex('#a69f92', 0.3, 256, [7, 6]), roughness: 1 }), -0.004);
-    plane(h.L + 12, 5.5, 2, new THREE.MeshStandardMaterial({ map: noiseTex('#98928a', 0.22, 256, [9, 3]), roughness: 1 }), 0, h.D / 2 + 6.2);
+    for (const side of h.sides) plane(h.L + 16, 5.8, 2, new THREE.MeshStandardMaterial({ map: noiseTex('#98928a', 0.22, 256, [9, 3]), roughness: 1 }), 0, sgn(side) * (h.D / 2 + 6.4));
     plane(260, 6, 2, new THREE.MeshStandardMaterial({ map: noiseTex('#5d6166', 0.14, 256, [60, 2]), roughness: 1 }), -0.006, h.D / 2 + 13);
     const trees = new Geo();
     for (let i = 0; i < 46; i++) {
@@ -132,24 +130,6 @@ export class World {
     }
   }
 
-  private depotMesh(): void {
-    const [x, y, z] = this.depot, g = new Geo(), pal = (px: number, pz: number) => { for (let i = 0; i < 5; i++) g.box(1.2, 0.02, 0.12, '#b8925c', px, y + 0.14, pz - 0.34 + i * 0.17); for (const k of [-0.5, 0, 0.5]) g.box(0.1, 0.12, 0.8, '#a27f4d', px + k, y + 0.07, pz); };
-    pal(x - 3, z); pal(x - 1.4, z); pal(x + 0.2, z); pal(x + 1.8, z);
-    for (let i = 0; i < 14; i++) g.tube([x - 3.9, y + 0.19 + Math.floor(i / 5) * 0.05, z - 0.25 + (i % 5) * 0.1], [x - 2, y + 0.19 + Math.floor(i / 5) * 0.05, z - 0.25 + (i % 5) * 0.1], 0.024, '#b4bbc1');
-    for (let i = 0; i < 6; i++) g.box(1.15, 0.05, 0.3, i % 2 ? '#c79a5e' : '#bd8f52', x - 1.4, y + 0.18 + Math.floor(i / 2) * 0.055, z - 0.17 + (i % 2) * 0.34);
-    for (let i = 0; i < 8; i++) g.box(1.134, 0.03, 0.75, i % 2 ? '#14213c' : '#c9ced4', x + 0.2, y + 0.17 + i * 0.032, z);
-    g.box(0.55, 0.3, 0.38, '#2f6fb0', x + 1.5, y + 0.3, z).box(0.55, 0.3, 0.38, '#d8402c', x + 2.1, y + 0.3, z).box(0.4, 0.22, 0.3, '#f0b429', x + 1.8, y + 0.56, z);
-    // Transporter
-    const vx = x + 5.6, vy = y + groundY(this.h, vx) - y;
-    g.box(3.1, 1.75, 1.9, '#f4f5f6', vx, vy + 1.28, z + 0.2).box(1.2, 1.05, 1.85, '#f4f5f6', vx + 2.1, vy + 0.93, z + 0.2).box(0.75, 0.62, 1.7, '#3f5262', vx + 1.75, vy + 1.65, z + 0.2, [0, 0, -0.45]).box(1.9, 0.5, 0.02, '#e07b2a', vx - 0.2, vy + 1.4, z - 0.76);
-    for (const wx of [-1, 1.9]) for (const wz of [-0.72, 1.12]) g.tube([vx + wx, vy + 0.36, z + wz - 0.12], [vx + wx, vy + 0.36, z + wz + 0.12], 0.36, '#23262a', 16);
-    g.tube([x - 4.4, y, z - 0.3], [x - 4.4, y + 1.9, z - 0.3], 0.03, '#8b949c');
-    this.add(g);
-    const sign = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.42, 0.03), new THREE.MeshStandardMaterial({ map: canvasTex(440, 168, (c) => { c.fillStyle = '#ffb020'; c.fillRect(0, 0, 440, 168); c.fillStyle = '#1d2329'; c.font = 'bold 62px sans-serif'; c.textAlign = 'center'; c.fillText('Lagerplatz', 220, 105); }) }));
-    sign.position.set(x - 4.4, y + 1.85, z - 0.32); sign.rotation.y = Math.PI; sign.castShadow = true;
-    const s2 = sign.clone(); s2.rotation.y = 0; s2.position.z += 0.05; this.scene.add(sign, s2);
-  }
-
   private tileMesh(side: Side): THREE.InstancedMesh {
     const h = this.h, f = roofOf(h), m = new THREE.InstancedMesh(this.tileGeo, this.tileMat, f.cols * f.rows), base = new THREE.Color(h.tile), c = new THREE.Color();
     for (let r = 0; r < f.rows; r++) for (let k = 0; k < f.cols; k++) {
@@ -176,15 +156,9 @@ export class World {
       }
       mesh.instanceMatrix.needsUpdate = true;
     }
-    // Lift, DC-Leitung an der Wand
+    // DC-Leitung an der Wand
     this.extra.clear();
     const g = new Geo(); let any = false;
-    if (st.wasReleased) for (const l of this.lifts(st)) {
-      any = true; const s = sgn(l.side), gx = l.p[0], gy = groundY(h, gx), z0 = l.p[2] + s * 1.2;
-      for (const d of [-0.28, 0.28]) g.tube([gx + d, gy, z0], [gx + d, l.p[1] + 0.2, l.p[2] + s * 0.62], 0.03, '#d8402c');
-      const n = 9; for (let i = 0; i <= n; i++) { const t = i / n; g.tube([gx - 0.28, gy + (l.p[1] + 0.2 - gy) * t, z0 + (l.p[2] + s * 0.62 - z0) * t], [gx + 0.28, gy + (l.p[1] + 0.2 - gy) * t, z0 + (l.p[2] + s * 0.62 - z0) * t], 0.014, '#c9ced4', 6); }
-      g.box(0.8, 0.05, 0.55, '#f0b429', gx, l.p[1] + 0.1, l.p[2] + s * 0.68).box(0.35, 0.22, 0.35, '#2f6fb0', gx - 0.18, l.p[1] + 0.24, l.p[2] + s * 0.68).box(0.3, 0.18, 0.3, '#d8402c', gx + 0.2, l.p[1] + 0.22, l.p[2] + s * 0.68);
-    }
     const e = eDist(h, st);
     for (const side of h.sides) if (st.parts[`dc:${side}`]) {
       any = true; const z = side === 'S' ? 0.72 : 0.32, top = f.ridgeY - Math.abs(z) * f.tan - 0.4;
@@ -209,9 +183,6 @@ export class World {
       else { m.rotation.x = -Math.PI / 2; m.position.set(t.p[0], t.p[1] + 0.025, t.p[2] + 0.2); }
       m.castShadow = true; this.laid.add(m);
     }
-  }
-  lifts(st: State): { side: Side; p: V3 }[] {
-    return st.wasReleased ? scaffolds(this.h, st).map((s) => ({ side: s.side, p: [s.x[0] + 0.55, s.base + s.levels * 2, sgn(s.side) * s.outer] as V3 })) : [];
   }
   heldTileGeo(): THREE.BufferGeometry { return this.tileGeo; }
 

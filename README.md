@@ -39,11 +39,18 @@ npm run build:single   # alles in einer HTML-Datei, dist-single/
 | Mausrad, 1 bis 0 | Teil oder Werkzeug wählen |
 | X | nächstes nötiges Teil in die Hand nehmen |
 | E | Leiter, Dach, Zählerschrank |
-| F | Lagerplatz oder Materialaufzug |
+| Linksklick im Lager | Teil vom Stapel oder ganze Kiste nehmen |
+| Linksklick am Aufzug | aufstellen, beladen, fahren (gelber Schaltkasten), oben entladen |
+| Rechtsklick auf Stapel, Schlitten, Ladebühne | zurücklegen, ausräumen, wieder aufladen |
+| F | Materialübersicht: was liegt wo |
 | Linksklick mit Dachpfanne | auf die offene Stelle einsetzen, sonst ablegen; mit der Flex dreht sie sich von selbst um |
 | H | Schutzausrüstung |
 | B, P | Bauplan, Planvorschau |
 | T, Z, N | Gewerk wechseln, rückgängig, Abnahme |
+
+## Lager und Aufzug
+
+Alles Material liegt sichtbar im Lager, in der Menge aus dem Bauplan plus etwas Reserve. Gerüstteile trägt man von Hand. Dachmaterial kommt nur mit dem Aufzug nach oben: 4 Module, 8 Schienen oder 8 Kisten je Fahrt. Ist etwas aufgebraucht, bringt der Transporter gegen Punktabzug Nachschub.
 
 ## Veröffentlichen mit GitHub Pages
 
@@ -55,9 +62,9 @@ npm run build:single   # alles in einer HTML-Datei, dist-single/
 
 ## Aufbau
 
-- `src/sim/`: Spielregeln ohne Grafik. `houses.ts` Häuser, `plan.ts` Bauplan und Stückliste, `slots.ts` Einrastpunkte, `game.ts` Handgriffe, `electric.ts` Strings und Anschluss, `rules.ts` Gerüstfreigabe, Abnahme und Sterne
+- `src/sim/`: Spielregeln ohne Grafik. `houses.ts` Häuser, `plan.ts` Bauplan und Stückliste, `slots.ts` Einrastpunkte, `game.ts` Handgriffe, `yard.ts` Lagerplatz und Aufzug, `electric.ts` Strings und Anschluss, `rules.ts` Gerüstfreigabe, Abnahme und Sterne
 - `src/view/`: Darstellung mit Three.js, Flex-Nahansicht und Geräusche
-- `src/ui/`: Menü, Bauplan, Lager, Elektrik, Bericht
+- `src/ui/`: Menü, Bauplan, Materialübersicht, Elektrik, Bericht
 - `tests/`: Tests der Spielregeln
 
 Alle Modelle, Texturen und Geräusche werden im Code erzeugt, es gibt keine fremden Dateien. Die Bewertungsregeln sind für das Spiel vereinfacht und ersetzen keine Normen, Herstellerangaben oder Fachplanung.
