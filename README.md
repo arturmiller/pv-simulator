@@ -2,6 +2,8 @@
 
 3D-Spiel im Browser: Du bekommst ein Haus und eine Leistung und baust die PV-Anlage Handgriff für Handgriff selbst. Aufmaß nehmen, Gerüst und Unterkonstruktion planen, jedes Gerüstteil und jeden Bolzen setzen, Dachpfannen umdrehen und die Nase herausflexen, Haken, Schrauben, Schienen, Module, Elektrik, Abnahme, Gerüst abbauen.
 
+**[Jetzt spielen](https://arturmiller.github.io/pv-simulator/)**
+
 Das Spiel braucht Maus, Tastatur und einen Browser mit WebGL 2.
 
 ## Häuser
