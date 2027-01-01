@@ -1,4 +1,5 @@
 import type { State } from './sim/types';
+import { mode } from './ui/mode';
 
 const K = 'pvsim:';
 const get = (k: string): string | null => { try { return localStorage.getItem(K + k); } catch { return null; } };
@@ -11,7 +12,7 @@ export const store = {
   clear(house: string, mode: State['mode']): void { try { localStorage.removeItem(`${K}save:${house}:${mode}`); } catch { /* kein Speicher */ } },
   best: (house: string): number => Number(get(`best:${house}`) ?? 0),
   setBest(house: string, stars: number): void { if (stars > store.best(house)) set(`best:${house}`, String(stars)); },
-  settings(): Settings { const d: Settings = { sound: true, sens: 1, quality: 'hoch' }; try { return { ...d, ...JSON.parse(get('settings') ?? '{}') }; } catch { return d; } },
+  settings(): Settings { const d: Settings = { sound: true, sens: 1, quality: mode.touch ? 'niedrig' : 'hoch' }; try { return { ...d, ...JSON.parse(get('settings') ?? '{}') }; } catch { return d; } },
   setSettings: (s: Settings): boolean => set('settings', JSON.stringify(s)),
 };
 

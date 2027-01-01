@@ -6,6 +6,7 @@ import { endName, plainScaffold, planFaults, scaffoldFaults, type Fault } from '
 import { parts, scaffoldOf } from '../sim/slots';
 import type { House, Plan, Side, SidePlan, State } from '../sim/types';
 import { btn, de, el } from './dom';
+import { mode } from './mode';
 
 const NS = 'http://www.w3.org/2000/svg';
 type A = Record<string, string | number>;
@@ -27,7 +28,12 @@ export function openPlanner(h: House, live: () => State, work: ScaffoldWork, don
   const lockedPv = (s: Side) => parts(st, 'rail', s).length > 0 || parts(st, 'module', s).length > 0;
   const lockedSc = (s: Side) => ['pad', 'spindle', 'frame', 'deck', 'guard'].some((i) => parts(st, i as 'pad', s).length > 0);
 
+  // Jede Änderung zeichnet alles neu. Ohne das Merken der Stelle spränge die Ansicht dabei nach oben.
   const draw = () => {
+    const y = root.scrollTop, x = body.querySelector('.scroll')?.scrollLeft; paint();
+    root.scrollTop = y; const w = body.querySelector('.scroll'); if (w && x !== undefined) w.scrollLeft = x;
+  };
+  const paint = () => {
     body.innerHTML = '';
     const sp = plan.sides[side], n = moduleCount(plan);
     const top = el('div', 'bar-top');
@@ -43,7 +49,7 @@ export function openPlanner(h: House, live: () => State, work: ScaffoldWork, don
     }
     if (!sp) { body.append(btn(`${h.sideNames[side]} belegen`, () => { plan.sides[side] = emptySide(h); draw(); }, 'main')); return; }
     const grid = el('div', 'plan'), left = el('div'), right = el('div');
-    left.append(roofSvg(sp), sideSvg(sp)); grid.append(left, right); body.append(grid);
+    const wide = el('div', 'scroll'); wide.append(roofSvg(sp)); left.append(wide, sideSvg(sp)); grid.append(left, right); body.append(grid);
     controls(right, sp);
     const ul = el('ul', 'errs'); for (const e of errs) { const li = el('li'); li.textContent = e; ul.append(li); }
     const faults = planFaults(h, plan);
@@ -71,11 +77,15 @@ export function openPlanner(h: House, live: () => State, work: ScaffoldWork, don
     }
     for (const l of lines(h, side, sp)) {
       const i = l.r * 2 + l.k, e = sv('line', { x1: X(l.u0), x2: X(l.u1), y1: Y(l.v), y2: Y(l.v), stroke: i === selRail ? '#ffffff' : railFits(h, sp, i, l.row) ? '#b9c6cf' : '#ff7a66', 'stroke-width': i === selRail ? 0.075 : 0.055, style: 'cursor:pointer' });
-      e.addEventListener('click', () => { selRail = i; draw(); }); s.append(e);
+      const sel = () => { selRail = i; draw(); }; e.addEventListener('click', sel); s.append(e);
+      // Unsichtbare größere Trefferflächen für Finger
+      if (mode.touch) { const w = sv('line', { x1: X(l.u0), x2: X(l.u1), y1: Y(l.v), y2: Y(l.v), stroke: 'transparent', 'stroke-width': 0.3, 'pointer-events': 'stroke' }); w.addEventListener('click', sel); s.append(w); }
       rafters(h, side, false).forEach((u, ri) => {
         if (!hookFits(h, l, u)) return;
         const k = `${i}:${ri}`, no = sp.noHook.includes(k), c = sv('circle', { cx: X(u), cy: Y(l.v), r: 0.085, fill: no ? '#164a72' : '#5fd38d', stroke: no ? '#7fa3bf' : '#0d2b1a', 'stroke-width': 0.02, style: 'cursor:pointer' });
-        c.addEventListener('click', () => { if (no) sp.noHook = sp.noHook.filter((x) => x !== k); else sp.noHook.push(k); draw(); }); s.append(c);
+        const flip = () => { if (no) sp.noHook = sp.noHook.filter((x) => x !== k); else sp.noHook.push(k); draw(); };
+        c.addEventListener('click', flip); s.append(c);
+        if (mode.touch) { const w = sv('circle', { cx: X(u), cy: Y(l.v), r: 0.26, fill: 'transparent', 'pointer-events': 'fill' }); w.addEventListener('click', flip); s.append(w); }
       });
     }
     // Gerüst in der Draufsicht unter der Traufe

@@ -51,6 +51,8 @@ export class FlexView {
     // Neben dem markierten Bereich ansetzen, damit man ihn frei sieht
     this.x = arm === null ? 0.09 : arm + (arm < 0 ? 0.065 : -0.065); this.y = -0.035; this.draw(g);
   }
+  /** Im Hochformat rückt die Pfanne weiter weg, damit sie ganz ins Bild passt */
+  fit(halfWidth: number): void { this.group.position.z = -Math.max(0.3, 0.19 / halfWidth); }
   stop(): void { this.group.visible = false; }
   get active(): boolean { return this.group.visible; }
   /** Von hinten gesehen ist links und rechts vertauscht */

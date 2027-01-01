@@ -6,6 +6,7 @@ import { parts } from '../sim/slots';
 import type { Item, Phase } from '../sim/types';
 import { Icons } from '../view/icons';
 import { clock, de, el, key } from './dom';
+import { hint, mode } from './mode';
 
 export class Hud {
   readonly root = el('div', 'hud');
@@ -13,10 +14,16 @@ export class Hud {
   private held = el('div', 'held'); private bag = el('div', 'bag'); private toastEl = el('div', 'toast'); private gauge = el('div', 'gauge'); private fadeEl = el('div', 'fade'); private gog = el('div', 'goggles');
   private last = { aim: '', gauge: '', held: '', bag: '', tasks: '', info: '' };
   private icons = new Icons(); private bagUntil = 0; private hintUntil = 0; private shown = '';
-  constructor() { this.toastEl.setAttribute('role', 'status'); this.root.append(this.gog, this.cross, this.aim, this.tasksEl, this.info, this.held, this.bag, this.toastEl, this.gauge, this.fadeEl); this.gauge.hidden = true; }
-  private set(k: keyof Hud['last'], e: HTMLElement, html: string): void { if (this.last[k] !== html) { this.last[k] = html; e.innerHTML = html; } }
+  /** Am Handy: Teil im Inventar angetippt */
+  onPick: (i: Item) => void = () => {};
+  constructor() {
+    this.tasksEl.addEventListener('click', () => this.tasksEl.classList.toggle('full'));
+    this.held.addEventListener('click', () => this.openBag(9000));
+    this.bag.addEventListener('click', (e) => { const s = (e.target as HTMLElement).closest<HTMLElement>('[data-item]'); if (s) this.onPick(s.dataset.item as Item); this.closeBag(); });
+    this.toastEl.setAttribute('role', 'status'); this.root.append(this.gog, this.cross, this.aim, this.tasksEl, this.info, this.held, this.bag, this.toastEl, this.gauge, this.fadeEl); this.gauge.hidden = true; }
+  private set(k: keyof Hud['last'], e: HTMLElement, html: string): void { if (this.last[k] !== html) { this.last[k] = html; e.innerHTML = hint(html); } }
   toast(msg: string, kind: '' | 'bad' | 'good' = ''): void {
-    if (!msg) return;
+    if (!msg) return; msg = hint(msg);
     if (this.toastEl.lastElementChild?.textContent === msg) this.toastEl.lastElementChild.remove();
     const d = el('div', kind); d.textContent = msg; this.toastEl.append(d);
     while (this.toastEl.children.length > 3) this.toastEl.firstElementChild!.remove();
@@ -26,7 +33,10 @@ export class Hud {
   aimAt(state: '' | 'hit' | 'err', html: string): void { this.cross.className = `cross ${state}`; this.set('aim', this.aim, html); }
   showGauge(html: string | null): void { this.gauge.hidden = html === null; if (html !== null) this.set('gauge', this.gauge, html); }
   /** Klappt das Inventar kurz auf */
-  openBag(): void { this.bagUntil = performance.now() + 2600; }
+  openBag(ms = 2600): void { this.bagUntil = performance.now() + ms; }
+  get bagOpen(): boolean { return performance.now() < this.bagUntil; }
+  /** Nach einem Wechsel der Bedienart alle Hinweise neu schreiben */
+  rewrite(): void { for (const k in this.last) this.last[k as keyof Hud['last']] = ''; }
   closeBag(): void { this.bagUntil = 0; }
   crossVisible(v: boolean): void { this.cross.style.display = v ? '' : 'none'; }
   update(g: Game, gw: Phase, tool: Item, coach: string): void {
@@ -53,6 +63,6 @@ export class Hud {
     this.bag.classList.toggle('open', open);
     if (!open) return;
     const kit = g.kit(gw), spare = g.spare(gw);
-    this.set('bag', this.bag, `<p class="hint"><b>${ITEMS[tool].name}</b><br>${none ? `<span class="none">${m === tool ? 'Nichts dabei.' : `Keine ${ITEMS[m].name} dabei.`} ${g.whereText(m)}</span>` : ITEMS[tool].hint}</p><div class="row">${kit.map((i, k) => `<div class="slot ${i === tool ? 'sel' : ''}${k && !ITEMS[i].tool && ITEMS[kit[k - 1]].tool ? ' first' : ''}">${k < 10 ? `<i>${(k + 1) % 10}</i>` : ''}${num(i)}${pic(i)}<span>${ITEMS[i].short}</span></div>`).join('')}</div>${spare.length ? `<p class="spare">Auch dabei: ${spare.map((i) => `${st.belt[i]} × ${ITEMS[i].name}`).join(', ')}</p>` : ''}${weight}`);
+    this.set('bag', this.bag, `<p class="hint"><b>${ITEMS[tool].name}</b><br>${none ? `<span class="none">${m === tool ? 'Nichts dabei.' : `Keine ${ITEMS[m].name} dabei.`} ${g.whereText(m)}</span>` : ITEMS[tool].hint}</p><div class="row">${kit.map((i, k) => `<div data-item="${i}" class="slot ${i === tool ? 'sel' : ''}${k && !ITEMS[i].tool && ITEMS[kit[k - 1]].tool ? ' first' : ''}">${k < 10 && !mode.touch ? `<i>${(k + 1) % 10}</i>` : ''}${num(i)}${pic(i)}<span>${ITEMS[i].short}</span></div>`).join('')}</div>${spare.length ? `<p class="spare">Auch dabei: ${spare.map((i) => `${st.belt[i]} × ${ITEMS[i].name}`).join(', ')}</p>` : ''}${weight}`);
   }
 }
