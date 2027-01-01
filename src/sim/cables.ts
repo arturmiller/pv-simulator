@@ -71,8 +71,8 @@ export function jointSlots(h: House, st: State, side: Side, item: 'plug' | 'cabl
   for (let i = 0; i + 1 < o.length; i++) {
     const near = direct(o[i], o[i + 1]);
     if (near !== (item === 'plug') || jointPart(st, side, i)) continue;
-    const a = leadAt(h, side, o, i, '+'), p = near ? toWorld(h, side, a.eu + a.du * 0.01, a.ev + a.dv * 0.01, N_MODULE + 0.01) : a.p;
-    out.push({ key: `${item}:${side}:${i}`, item, p, q, a: p, b: p, r: near ? 0.3 : 0.2, side, h: i, err: laid(st, side, o[i]) && laid(st, side, o[i + 1]) ? undefined : 'Hier fehlt noch ein Modul.' });
+    const a = leadAt(h, side, o, i, '+'), p = toWorld(h, side, ...tucked(a), N_MODULE);
+    out.push({ key: `${item}:${side}:${i}`, item, p, q, a: p, b: p, r: 0.2, side, h: i, err: laid(st, side, o[i]) && laid(st, side, o[i + 1]) ? undefined : 'Hier fehlt noch ein Modul.' });
   }
   return out;
 }
@@ -98,18 +98,20 @@ export function route(h: House, side: Side, a: UV, b: UV): UV[] {
 }
 /** Höhe, in der Kabel unter den Modulen und über den Pfannen liegen */
 const N_LOW = 0.128;
-const exit = (l: Lead): UV => [l.eu + l.du * 0.05, l.ev + l.dv * 0.05];
+/** Verbundene Stecker liegen regengeschützt unter dem Modul, ein Stück innerhalb der Kante */
+export const tucked = (l: Lead): UV => [l.eu - l.du * 0.14, l.ev - l.dv * 0.14];
+export const N_PLUG = 0.155;
 /** Vom Modulkabel über die Kante aufs Dach und weiter zum Ziel */
 export function extensionPath(h: House, a: Lead, b: Lead): V3[] {
   const w = (p: UV, n: number) => toWorld(h, a.side, p[0], p[1], n);
-  return [w(exit(a), N_MODULE), ...route(h, a.side, exit(a), exit(b)).map((p) => w(p, N_LOW)), w(exit(b), N_MODULE)];
+  return [w(tucked(a), N_PLUG), ...route(h, a.side, tucked(a), tucked(b)).map((p) => w(p, N_LOW)), w(tucked(b), N_PLUG)];
 }
 export function endLead(h: House, st: State, side: Side, pol: Pol): Lead { const o = order(st, side); return leadAt(h, side, o, pol === '+' ? o.length - 1 : 0, pol); }
 /** Strangkabel auf dem Dach: vom Modul bis in die Durchgangspfanne */
 export function dcRoofPath(h: House, st: State, side: Side, pol: Pol): V3[] {
   const l = endLead(h, st, side, pol), vent = st.parts[`vent:${side}`]; if (!vent) return [];
   const t = fromWorld(h, side, vent.p), x = t.u + (pol === '+' ? 0.02 : -0.02), w = (p: UV, n: number) => toWorld(h, side, p[0], p[1], n);
-  return [w(exit(l), N_MODULE), ...route(h, side, exit(l), [x, t.v + 0.06]).map((p) => w(p, N_LOW)), w([x, t.v + 0.11], 0.2), w([x, t.v + 0.172], 0.205)];
+  return [w(tucked(l), N_PLUG), ...route(h, side, tucked(l), [x, t.v + 0.06]).map((p) => w(p, N_LOW)), w([x, t.v + 0.11], 0.2), w([x, t.v + 0.172], 0.205)];
 }
 /** Wo die Strangkabel aus der Wand kommen, oberhalb des Wechselrichters */
 export function wallExit(h: House, st: State, side: Side): { top: V3; out: V3 } {
@@ -150,7 +152,7 @@ function rowStep(h: House, st: State, x: Row, ext = true): Step | null {
     const miss = keys.filter((k) => !st.parts[k]); if (miss.length) return S(item, set, miss);
     const loose = keys.filter((k) => !clampTight(st.parts[k])); return loose.length ? S('wrench', fix, loose) : null;
   };
-  // Erst die Kabel, solange man noch herankommt
+  // Kabel und Mittelklemmen gehen in beliebiger Reihenfolge, vorgeschlagen werden zuerst die Kabel
   for (const i of [...new Set(at.flatMap((i) => [i - 1, i]))].sort((a, b) => a - b)) {
     if (i < 0 || i + 1 >= o.length || !laid(st, x.side, o[i]) || !laid(st, x.side, o[i + 1]) || jointPart(st, x.side, i)) continue;
     const near = direct(o[i], o[i + 1]); if (!near && !ext) continue;
@@ -188,11 +190,10 @@ export function moduleErr(h: House, st: State, side: Side, r: number, c: number,
   const s = rowStep(h, st, x, false);
   return s ? `Erst fertig machen: ${s.text}` : undefined;
 }
-/** Eine Mittelklemme hält erst, wenn beide Module liegen. Und die Kabel kommen vorher. */
+/** Eine Mittelklemme hält erst, wenn beide Module liegen. Ob man vorher oder nachher die Kabel verbindet, ist egal. */
 export function torqueErr(st: State, p: Part): string | undefined {
   if (p.item !== 'midc') return undefined;
-  const k = p.key.split(':'), side = k[1] as Side, r = +k[2].split('.')[0], c = +k[3], sp = st.plan.sides[side]; if (!sp) return undefined;
-  const o = stringOrder(sp), i = o.findIndex((x) => x.r === r && x.c === c), j = o.findIndex((x) => x.r === r && x.c === c + 1);
-  if (i < 0 || j < 0 || !laid(st, side, o[i]) || !laid(st, side, o[j])) return 'Noch nicht festziehen: Hier kommt erst das nächste Modul hin.';
-  return jointPart(st, side, Math.min(i, j)) ? undefined : 'Erst die Kabel der beiden Module verbinden, dann festziehen.';
+  const k = p.key.split(':'), side = k[1] as Side, r = +k[2].split('.')[0], c = +k[3];
+  const both = [c, c + 1].every((n) => `module:${side}:${r}.${n}` in st.parts);
+  return both ? undefined : 'Noch nicht festziehen: Hier kommt erst das nächste Modul hin.';
 }

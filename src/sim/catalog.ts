@@ -16,7 +16,7 @@ const t = (name: string, short: string, hint: string): ItemInfo => ({ name, shor
 const p = (name: string, short: string, bulk: number, pack: number, max: number, hint: string): ItemInfo => ({ name, short, bulk, pack, max, hint });
 
 export const ITEMS: Record<Item, ItemInfo> = {
-  hand: t('Hände', 'Hand', 'Linksklick: Dachpfanne nehmen, ablegen oder einsetzen'),
+  hand: t('Hände', 'Hand', 'Linksklick: Dachpfanne nehmen und einsetzen, oder ein Kabel nehmen und mit dem zweiten Klick anstecken'),
   tape: t('Laser-Maßband', 'Maßband', 'Messpunkte am Haus anvisieren und klicken'),
   pad: p('Lastverteilende Unterlage', 'Unterlage', 0.5, 4, 16, 'Unter jede Fußspindel gehört eine Unterlage'),
   spindle: p('Fußspindel', 'Spindel', 0.5, 4, 16, 'Auf die Unterlage stellen, danach mit der Wasserwaage einstellen'),
@@ -49,7 +49,7 @@ export const ITEMS: Record<Item, ItemInfo> = {
   cord: t('Richtschnur', 'Schnur', 'Schiene anvisieren, mit dem Mausrad oder ↑ ↓ auf 0 mm bringen'),
   pa: p('Erdungsklemme', 'Erdung', 0, 4, 24, 'Eine je Schienenstrang für den Potentialausgleich'),
   module: p('Solarmodul 440 W', 'Modul', 8, 1, 1, 'Auf die Schienen legen, geplanter Platz leuchtet'),
-  plug: t('Kabel verbinden', 'Kabel', 'Ein Kabel anklicken, dann das andere. Grün heißt, es passt'),
+  plug: t('Modulkabel', 'Kabel', ''),
   cable: p('Verlängerungskabel', 'Verläng.', 0, 2, 12, 'Für Module, die nicht direkt nebeneinander liegen: erst das eine Modulkabel anklicken, dann das andere'),
   endc: p('Endklemme', 'Endkl.', 0, 8, 60, 'An jedes Ende einer Modulreihe, eine je Schiene'),
   midc: p('Mittelklemme', 'Mittelkl.', 0, 8, 60, 'An die freie Modulkante, festziehen erst nach dem nächsten Modul'),
@@ -68,8 +68,8 @@ export const BELTS: Record<Phase, Item[]> = {
   geruest: ['pad', 'spindle', 'level', 'frame', 'ledger', 'diag', 'deck', 'hatch', 'post', 'bolt', 'guard', 'toe', 'hammer', 'ring', 'holder', 'net', 'sign'],
   haken: ['hand', 'hook', 'shim', 'driver', 'flex', 'tile'],
   schienen: ['rail', 'joiner', 'cord', 'wrench', 'pa', 'hand'],
-  module: ['module', 'endc', 'wrench', 'midc', 'plug', 'cable', 'meter'],
-  elektrik: ['hand', 'vent', 'dc', 'bracket', 'inverter', 'battery', 'plug', 'cable', 'label', 'meter'],
+  module: ['module', 'endc', 'wrench', 'midc', 'hand', 'cable', 'meter'],
+  elektrik: ['hand', 'vent', 'dc', 'bracket', 'inverter', 'battery', 'cable', 'label', 'meter'],
   abbau: ['hand'],
   abnahme: ['hand', 'meter'],
 };

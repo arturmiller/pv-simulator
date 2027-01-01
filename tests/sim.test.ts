@@ -264,8 +264,11 @@ describe('Modulmontage', () => {
     mount(g, (s) => s.item === 'midc'); expect(err('module:S:0.1')).toContain('Mittelklemmen');
     mount(g, (s) => s.item === 'module'); const c = g.st.parts['midc:S:0.0.0:0'];
     expect(torqueErr(g.st, c)).toContain('nächste Modul'); expect(put('module', 'module:S:0.1').ok).toBe(true);
-    expect(torqueErr(g.st, c)).toContain('Kabel'); expect(err('module:S:0.2')).toContain('Kabel');
-    expect(put('plug', 'plug:S:0').ok).toBe(true); expect(torqueErr(g.st, c)).toBeUndefined();
+    // Festziehen und Anstecken gehen in beliebiger Reihenfolge, vor dem nächsten Modul muss beides fertig sein
+    expect(err('module:S:0.2')).toContain('Kabel');
+    for (const k of ['midc:S:0.0.0:0', 'midc:S:0.1.0:0']) { expect(torqueErr(g.st, g.st.parts[k])).toBeUndefined(); g.st.parts[k].nm = 13; }
+    expect(moduleStep(g.h, g.st)!.item).toBe('plug'); expect(put('plug', 'plug:S:0').ok).toBe(true);
+    expect(moduleStep(g.h, g.st)!.item).toBe('midc'); mount(g, (s) => s.item === 'module'); expect(err('module:S:0.2')).toBeUndefined();
   });
   it('lässt eine Reihe auch von der anderen Seite beginnen und gibt Module wieder her', () => {
     const g = ready('garage'); expect(g.place(slots(g.h, g.st, 'module').find((s) => s.key === 'module:S:0.3')!).ok).toBe(true);
