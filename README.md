@@ -73,7 +73,7 @@ Alles Material liegt sichtbar im Lager, in der Menge aus dem Bauplan plus etwas 
 
 ## Module und Kabel
 
-Module montiert man der Reihe nach: erstes Modul, Endklemmen festziehen, Mittelklemmen setzen, nächstes Modul, Kabel verbinden, Mittelklemmen festziehen und so weiter. Das passende Werkzeug kommt dabei von selbst in die Hand. Nebeneinander liegende Module steckt man direkt zusammen, sonst braucht man ein Verlängerungskabel. Vom ersten und letzten Modul führt je ein Strangkabel zum Wechselrichter.
+Module montiert man der Reihe nach: erstes Modul, Endklemmen festziehen, Mittelklemmen setzen, nächstes Modul, dann in beliebiger Reihenfolge Kabel verbinden und Mittelklemmen festziehen, und so weiter. Das passende Werkzeug kommt dabei von selbst in die Hand. Nebeneinander liegende Module steckt man mit der Hand direkt zusammen, die Stecker verschwinden dann geschützt unter dem Modul, sonst braucht man ein Verlängerungskabel. Vom ersten und letzten Modul führt je ein Strangkabel zum Wechselrichter.
 
 ## Veröffentlichen mit GitHub Pages
 
