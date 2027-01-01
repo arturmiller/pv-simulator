@@ -4,7 +4,7 @@
 
 **[Jetzt spielen](https://arturmiller.github.io/pv-simulator/)**
 
-Das Spiel braucht Maus, Tastatur und einen Browser mit WebGL 2.
+Das Spiel läuft am Computer mit Maus und Tastatur und auf Handy und Tablet mit Touch, am besten im Querformat. Der Browser braucht WebGL 2.
 
 ## Häuser
 
@@ -48,6 +48,23 @@ npm run build:single   # alles in einer HTML-Datei, dist-single/
 | B, P | Bauplan, Planvorschau |
 | T, Z, N | Gewerk wechseln, rückgängig, Abnahme |
 
+### Auf Handy und Tablet
+
+| Bedienung | Wirkung |
+| --- | --- |
+| Kreis links | gehen, ganz nach außen geschoben schneller |
+| Wischen | umsehen |
+| Antippen | Teil nehmen oder setzen, genau dort |
+| Große Taste | dasselbe für das Ziel in der Bildmitte; gedrückt halten schraubt, bohrt oder schleift |
+| ↩ | Teil ausbauen, Schraube lösen, Material zurücklegen |
+| Nächstes Teil | nächstes nötiges Teil in die Hand nehmen |
+| Bild des Teils unten | Inventar |
+| Gelbe Taste | Leiter, Dach, Zählerschrank |
+| ▲ ▼ | Wasserwaage, Schiene und Schnur einstellen |
+| ☰ | Bauplan, Material, Schutzausrüstung, Gewerk, rückgängig, Abnahme |
+
+Hinweistexte sind für Maus und Tastatur geschrieben, `src/ui/mode.ts` übersetzt sie für Touch.
+
 ## Lager und Aufzug
 
 Alles Material liegt sichtbar im Lager, in der Menge aus dem Bauplan plus etwas Reserve. Gerüstteile trägt man von Hand. Dachmaterial kommt nur mit dem Aufzug nach oben: 4 Module, 8 Schienen oder 8 Kisten je Fahrt. Ist etwas aufgebraucht, bringt der Transporter gegen Punktabzug Nachschub.
@@ -64,7 +81,7 @@ Alles Material liegt sichtbar im Lager, in der Menge aus dem Bauplan plus etwas 
 
 - `src/sim/`: Spielregeln ohne Grafik. `houses.ts` Häuser, `plan.ts` Bauplan und Stückliste, `slots.ts` Einrastpunkte, `game.ts` Handgriffe, `yard.ts` Lagerplatz und Aufzug, `electric.ts` Strings und Anschluss, `rules.ts` Gerüstfreigabe, Abnahme und Sterne
 - `src/view/`: Darstellung mit Three.js, Flex-Nahansicht und Geräusche
-- `src/ui/`: Menü, Bauplan, Materialübersicht, Elektrik, Bericht
+- `src/ui/`: Touch-Bedienung, Menü, Bauplan, Materialübersicht, Elektrik, Bericht
 - `tests/`: Tests der Spielregeln
 
 Alle Modelle, Texturen und Geräusche werden im Code erzeugt, es gibt keine fremden Dateien. Die Bewertungsregeln sind für das Spiel vereinfacht und ersetzen keine Normen, Herstellerangaben oder Fachplanung.

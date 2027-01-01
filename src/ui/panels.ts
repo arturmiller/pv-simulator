@@ -26,7 +26,7 @@ export function electricPanel(g: Game, say: (r: Result) => void, close: () => vo
   const root = el('div', 'sheet'); let wire: Wire | null = null, end: string | null = null, read: Reading | null = null;
   const act = (r: Result) => { say(r); draw(); };
   const draw = () => {
-    const st = g.st, e = st.el, us = usedSides(g.h, st); root.innerHTML = '';
+    const st = g.st, e = st.el, us = usedSides(g.h, st), y = root.scrollTop; root.innerHTML = '';
     const top = el('div', 'bar-top'); top.append(el('div', '', `<h2>Zählerschrank und Wechselrichter</h2><p class="mute">Erst freischalten, sichern und prüfen, dann anklemmen. Danach messen, AC einschalten und zuletzt DC.</p>`), btn('Schließen', close, 'main')); root.append(top);
     const grid = el('div', 'elec');
     const a = el('div', 'box', '<h3>Zählerschrank (AC)</h3>');
@@ -44,7 +44,7 @@ export function electricPanel(g: Game, say: (r: Result) => void, close: () => vo
     const m = el('div', 'box', '<h3>Messgerät</h3>'); m.append(el('div', 'read', read ? `${read.value}<small>${read.label}. ${read.hint ?? ''}</small>` : '---<small>Messung wählen</small>'));
     for (const s of us) { m.append(el('p', 'mute', `<br>${g.h.sideNames[s]}${polarity(st, s) ? '' : ' (nicht angeschlossen)'}`)); const b = el('div', 'tabs'); for (const [k, t] of [['voc', 'Leerlaufspannung'], ['isc', 'Kurzschlussstrom'], ['riso', 'Isolation']] as const) b.append(btn(`${e.meas[`${k}:${s}`] ? '✓ ' : ''}${t}`, () => { read = electric.measure(g, s, k); draw(); })); m.append(b); }
     m.append(btn(`${e.meas.pe ? '✓ ' : ''}Schutzleiter`, () => { read = electric.pe(g); draw(); })); grid.append(m);
-    root.append(grid);
+    root.append(grid); root.scrollTop = y;
   };
   draw(); return root;
 }

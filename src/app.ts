@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BELTS, ITEMS, PHASES, SCAFFOLD, USES } from './sim/catalog';
+import { BELTS, ITEMS, PHASE_NAME, PHASES, SCAFFOLD, USES } from './sim/catalog';
 import { autobuild } from './sim/auto';
 import { usedSides, voltageAt } from './sim/electric';
 import { Game, hookGap, measurePoints, newState, spindleOk, torqueRange, type MeasurePoint } from './sim/game';
@@ -13,10 +13,12 @@ import { CRATED, isEmpty, LIFT_READY, LIFT_STEPS, liftGeo, liftShown, loadOf, pi
 import { Player } from './player';
 import { saveFile, store, type Settings } from './store';
 import { Hud } from './ui/hud';
-import { KEYS, menuScreen } from './ui/menu';
+import { fullscreenButton, keys, menuScreen } from './ui/menu';
+import { mode } from './ui/mode';
 import { btn, de, el, key } from './ui/dom';
 import { electricPanel, finishPanel, reportPanel, stockPanel } from './ui/panels';
 import { extendLabel, openPlanner } from './ui/planner';
+import { TouchControls } from './ui/touch';
 import { Sfx } from './view/audio';
 import { FlexView, type FlexInfo } from './view/flexview';
 import { PartRenderer, itemGeo, shapeOf } from './view/partmesh';
@@ -54,14 +56,27 @@ export class App {
   private spotCache: Spot[] = []; private need = new Map<Item, number>();
   private slotCache = new Map<string, Slot[]>(); private dirty = true; private saveT = 0; private lastPhase: Phase = 'mass';
   private locked = false; private free = false; private edge = 0; private raining = false; private flipA = 0; private issueMarks = new THREE.Group();
-  private last = performance.now();
+  private last = performance.now(); private vmX = 0.2;
+  /** Blickwechsel auf eine angetippte Stelle, danach folgt der Handgriff */
+  private turn: { yaw: number; pitch: number; left: number } | null = null;
+  private touch = new TouchControls({
+    look: (x, y) => { if (!this.playing()) return; this.turn = null; if (this.flex?.active) this.flex.move(x * 1.3, y * 1.3); else this.look(x * 1.7, y * 1.7); },
+    tap: (x, y) => this.tap(x, y),
+    primary: (on) => { this.sfx.unlock(); this.down = on; if (!on) this.primaryUp(); else if (this.playing() && !this.flex?.active) { this.turn = null; this.primaryDown(); } },
+    secondary: () => { if (this.playing() && !this.flex?.active) this.secondary(); },
+    use: () => { if (!this.playing()) return; if (this.flex?.active) this.stopFlex(); else if (this.canUse()) this.use(); else if (this.gw === 'plan') this.planner(); else if (this.gw === 'abnahme') this.finish(); },
+    next: () => { if (this.playing()) this.suggest(); },
+    adjust: (d, fast) => { if (this.playing()) this.wheel(d, fast, true); },
+    menu: () => { this.stopFlex(); this.pause(); },
+  });
 
   constructor(private root: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 0.95;
     this.canvas = this.renderer.domElement; this.canvas.className = 'view'; this.canvas.tabIndex = 0;
-    root.append(this.canvas, this.hud.root); this.hud.root.classList.add('off');
+    root.append(this.canvas, this.touch.pad, this.hud.root, this.touch.root); this.setTouch(mode.touch);
+    this.hud.onPick = (i) => this.setTool(i); this.hud.root.classList.add('off');
     this.cam.rotation.order = 'YXZ'; this.cam.add(this.vm); this.vm.scale.setScalar(0.72); this.vm.position.set(0.2, -0.19, -0.42);
     this.apply(); this.events();
     this.showMenu();
@@ -70,11 +85,58 @@ export class App {
   apply(): void {
     store.setSettings(this.settings); this.sfx.toggle(this.settings.sound);
     const hi = this.settings.quality === 'hoch';
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, hi ? 2 : 1)); this.renderer.shadowMap.enabled = hi;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, hi ? 2 : mode.touch ? 1.5 : 1)); this.renderer.shadowMap.enabled = hi;
     this.world?.scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m && 'needsUpdate' in m) m.needsUpdate = true; });
     this.resize();
   }
-  private resize(): void { const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight; this.renderer.setSize(w, h, false); this.cam.aspect = w / h; this.cam.updateProjectionMatrix(); }
+  private resize(): void { const w = this.root.clientWidth || innerWidth, h = this.root.clientHeight || innerHeight; this.renderer.setSize(w, h, false); this.cam.aspect = w / h;
+    // Im Hochformat das Blickfeld öffnen, sonst sieht man seitlich fast nichts
+    const t = Math.max(Math.tan(Math.PI * 35 / 180), Math.tan(Math.PI * 25 / 180) / this.cam.aspect); this.cam.fov = Math.atan(t) * 360 / Math.PI; this.cam.updateProjectionMatrix();
+    this.vmX = Math.min(0.2, 0.42 * t * this.cam.aspect * 0.55); this.flex?.fit(t * this.cam.aspect);
+  }
+  private setTouch(on: boolean): void { mode.touch = on; this.root.classList.toggle('by-touch', on); this.hud.rewrite(); if (!on) this.touch.release(); }
+  private pressed: Node | null = null;
+  /** Dreht den Blick auf die angetippte Stelle */
+  private tap(x: number, y: number): void {
+    if (!this.playing() || this.flex?.active) return; this.sfx.unlock();
+    if (this.hud.bagOpen) { this.hud.closeBag(); return; }
+    const r = this.canvas.getBoundingClientRect(), d = new THREE.Vector3(((x - r.left) / r.width) * 2 - 1, 1 - ((y - r.top) / r.height) * 2, 0.5).unproject(this.cam).sub(this.cam.position).normalize();
+    const p = this.player!, yaw = Math.atan2(-d.x, -d.z), a = yaw - p.yaw; this.turn = { yaw: p.yaw + Math.atan2(Math.sin(a), Math.cos(a)), pitch: Math.max(-1.5, Math.min(1.45, Math.asin(d.y))), left: 0.14 };
+  }
+  private turning(dt: number): void {
+    const t = this.turn, p = this.player!; if (!t) return;
+    const k = Math.min(1, dt / t.left); p.yaw += (t.yaw - p.yaw) * k; p.pitch += (t.pitch - p.pitch) * k; t.left -= dt;
+  }
+  /** Was sich nur mit gedrückter Taste erledigen lässt, wird beim Antippen nur anvisiert */
+  private needsHold(): boolean {
+    const t = this.target; if (t?.k === 'part') return this.tool === 'driver' || this.tool === 'wrench';
+    return t?.k === 'slot' && !t.s.err && ['hole', 'bracket', 'mc4', 'plug', 'screw', 'tbolt'].includes(t.s.item);
+  }
+  private canUse(): boolean { return !!this.player!.climbs(this.game!.st) || this.nearCabinet(); }
+  private touchState(): void {
+    const t = this.target, g = this.game!, flex = !!this.flex?.active, c = this.player!.climbs(g.st), adjust = !flex && ((this.tool === 'rail' && g.count('rail') > 0 && t?.k !== 'spot') || (t?.k === 'part' && (this.tool === 'level' || this.tool === 'cord')));
+    const use = flex ? 'Flex weglegen' : c ? c.label : this.nearCabinet() ? 'Zählerschrank' : this.gw === 'plan' ? 'Bauplan öffnen' : this.gw === 'abnahme' ? 'Abnahme' : null;
+    this.touch.update({ primary: flex ? 'Schleifen' : this.actionName(), ready: flex || !!t || ((this.tool === 'flex' || this.tool === 'tile') && !this.game!.st.site.carry), use, adjust, flex });
+  }
+  private actionName(): string {
+    const t = this.target, st = this.game!.st; if (this.needsHold()) return 'Halten';
+    switch (t?.k) {
+      case 'slot': return t.s.item === 'sign' ? 'Prüfen' : 'Setzen';
+      case 'part': return this.gw === 'abbau' && this.tool === 'hand' ? 'Abbauen' : 'Setzen';
+      case 'tile': return this.tool === 'chalk' ? 'Markieren' : 'Nehmen';
+      case 'open': return 'Einsetzen';
+      case 'lay': return 'Ablegen';
+      case 'laid': return 'Nehmen';
+      case 'measure': return 'Messen';
+      case 'spot': {
+        const s = t.s, held = !!st.site.carry || !!st.belt.module || !!st.belt.rail;
+        if (s.kind === 'build') return 'Aufbauen'; if (s.kind === 'switch') return 'Fahren';
+        if (s.kind === 'stock') return st.site.carry ? 'Ablegen' : s.n ? 'Nehmen' : 'Bestellen';
+        return s.kind === 'sled' && !s.up && held ? 'Ablegen' : s.item ? 'Nehmen' : s.kind === 'top' ? 'Abstellen' : 'Nehmen';
+      }
+      default: return this.tool === 'tape' ? 'Messen' : this.tool === 'flex' ? 'Flexen' : this.tool === 'tile' || this.tool === 'hand' ? 'Nehmen' : 'Setzen';
+    }
+  }
 
   // --- Ablauf ---
   showMenu(): void {
@@ -107,6 +169,7 @@ export class App {
     this.world = new World(this.game.h); this.pr = new PartRenderer(this.game.h.tile); this.yard = new YardView(this.game.h, this.game.h.tile);
     this.world.scene.add(this.pr.group, this.yard.group, this.cam, this.ov, this.issueMarks); this.issueMarks.clear();
     this.flex = new FlexView(this.cam, this.world.tileMat, this.game.h.tile);
+    this.resize();
     this.player = new Player(this.game.h, [-0.6, groundY(this.game.h, 0), this.game.h.D / 2 + 3.4]);
     this.player.onStep = () => this.sfx.play('step'); this.player.onWarn = (m) => this.hud.toast(m, 'bad');
     this.player.onFall = () => this.fall();
@@ -115,7 +178,7 @@ export class App {
   private enter(grab = true): void { this.menuEl?.remove(); this.menuEl = null; this.hud.root.classList.remove('off'); if (grab) this.grab(); }
   private briefing(): void {
     const g = this.game!, s = el('div', 'sheet'); s.style.maxWidth = '720px';
-    s.append(el('h1', '', g.h.name), el('p', '', `${g.st.mode === 'frei' ? 'Freies Bauen: Du entscheidest, wie viele Module aufs Dach kommen.' : `Auftrag: ${g.h.target} Module, zusammen ${de((g.h.target * 440) / 1000, 1)} kWp.`} ${g.h.text}`), el('p', '', 'Zuerst nimmst du mit dem Laser-Maßband das Aufmaß, dann zeichnest du mit B den Bauplan. Fehler verhindert das Spiel nicht, sie zeigen sich spätestens bei der Abnahme.'), el('h3', '', 'Steuerung'), el('div', '', KEYS), btn('Los geht’s', () => this.closeModal(), 'main'));
+    s.append(el('h1', '', g.h.name), el('p', '', `${g.st.mode === 'frei' ? 'Freies Bauen: Du entscheidest, wie viele Module aufs Dach kommen.' : `Auftrag: ${g.h.target} Module, zusammen ${de((g.h.target * 440) / 1000, 1)} kWp.`} ${g.h.text}`), el('p', '', 'Zuerst nimmst du mit dem Laser-Maßband das Aufmaß, dann zeichnest du mit B den Bauplan. Fehler verhindert das Spiel nicht, sie zeigen sich spätestens bei der Abnahme.'), el('h3', '', 'Steuerung'), el('div', '', keys()), btn('Los geht’s', () => this.closeModal(), 'main'));
     this.open(s);
   }
   private save(): void { if (this.game && this.game.st.mode !== 'uebung') store.save(this.game.st); }
@@ -126,13 +189,20 @@ export class App {
   }
 
   // --- Fenster ---
-  private open(sheet: HTMLElement): void { this.closeModal(false); this.stopFlex(); this.primaryUp(); this.sfx.loop('lift', false); this.modal = el('div', 'modal'); this.modal.append(sheet); this.modal.setAttribute('role', 'dialog'); this.root.append(this.modal); if (document.pointerLockElement) document.exitPointerLock(); (sheet.querySelector('button.main') as HTMLElement | null)?.focus({ preventScroll: true }); }
+  private open(sheet: HTMLElement): void { this.closeModal(false); this.stopFlex(); this.primaryUp(); this.down = false; this.turn = null; this.touch.release(); this.sfx.loop('lift', false); this.modal = el('div', 'modal'); this.modal.append(sheet); this.modal.setAttribute('role', 'dialog'); this.root.append(this.modal); if (document.pointerLockElement) document.exitPointerLock(); (sheet.querySelector('button.main') as HTMLElement | null)?.focus({ preventScroll: true }); }
   closeModal(grab = true): void { if (!this.modal) return; this.modal.remove(); this.modal = null; if (grab) this.grab(); }
   private pause(): void {
     if (this.modal || this.menuEl || !this.game) return;
-    const s = el('div', 'sheet'), b = el('div', 'tabs'); s.style.maxWidth = '680px';
-    b.append(btn('Weiter', () => this.closeModal(), 'main'), btn('Spielstand als Datei sichern', () => { void saveFile(`pv-simulator-${this.game!.h.id}.json`, JSON.stringify(this.game!.st)).then((m) => this.hud.toast(m, m.startsWith('Nicht') ? 'bad' : 'good')); }), btn('Abnahme', () => this.finish()), btn('Zur Hausauswahl', () => this.showMenu()));
-    s.append(el('h2', '', 'Pause'), b, el('h3', '', 'Steuerung'), el('div', '', KEYS)); this.open(s);
+    const s = el('div', 'sheet'), b = el('div', 'tabs'), works = el('div'); s.style.maxWidth = '680px';
+    b.append(btn('Weiter', () => this.closeModal(), 'main'));
+    if (mode.touch) {
+      const g = this.game, run = (k: string) => () => { this.closeModal(); this.key(k, '', false); };
+      b.append(btn('Bauplan', run('b')), btn('Material', run('f')), btn('Rückgängig', run('z')), btn(`Schutzausrüstung ${g.st.ppe ? 'ablegen' : 'anlegen'}`, run('h')), btn(`Planvorschau ${this.overlay ? 'aus' : 'an'}`, run('p')), ...fullscreenButton(() => this.closeModal()));
+      const t = el('div', 'tabs'); for (const p of ['geruest', 'haken', 'schienen', 'module', 'elektrik', 'abbau'] as Phase[]) t.append(btn(PHASE_NAME[p], () => { this.closeModal(); this.setGw(p); }, p === this.gw ? 'on' : ''));
+      works.append(el('h3', '', 'Gewerk wechseln'), t);
+    }
+    b.append(btn('Spielstand als Datei sichern', () => { void saveFile(`pv-simulator-${this.game!.h.id}.json`, JSON.stringify(this.game!.st)).then((m) => this.hud.toast(m, m.startsWith('Nicht') ? 'bad' : 'good')); }), btn('Abnahme', () => this.finish()), btn('Zur Hausauswahl', () => this.showMenu()));
+    s.append(el('h2', '', 'Pause'), b, works, el('h3', '', 'Steuerung'), el('div', '', keys())); this.open(s);
   }
   private finish(): void {
     const g = this.game!;
@@ -153,11 +223,17 @@ export class App {
 
   // --- Eingabe ---
   private grab(): void {
+    if (mode.touch) return;
     this.canvas.focus({ preventScroll: true });
     try { const r = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined; r?.catch?.(() => { this.free = true; }); } catch { this.free = true; }
   }
   private events(): void {
     addEventListener('resize', () => this.resize());
+    addEventListener('pointerdown', (e) => { const t = e.pointerType !== 'mouse'; if (t !== mode.touch) this.setTouch(t); this.pressed = e.target as Node; }, true);
+    // Öffnet eine Taste beim Berühren ein Fenster, träfe der Klick beim Loslassen sonst schon dessen Inhalt
+    addEventListener('click', (e) => { const m = this.modal; if (mode.touch && e.detail > 0 && m?.contains(e.target as Node) && this.pressed && this.pressed.isConnected && !m.contains(this.pressed)) { e.preventDefault(); e.stopPropagation(); } }, true);
+    // Handys beenden Seiten im Hintergrund, ohne noch einmal Bescheid zu sagen
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { this.save(); this.touch.release(); } });
     new ResizeObserver(() => this.resize()).observe(this.root);
     document.addEventListener('pointerlockchange', () => { const was = this.locked; this.locked = document.pointerLockElement === this.canvas; if (this.locked && (this.modal || this.menuEl)) { document.exitPointerLock(); return; } if (this.locked) this.free = false; else if (was && !this.modal && !this.menuEl) { if (this.flex?.active) this.stopFlex(); this.pause(); } });
     document.addEventListener('pointerlockerror', () => { this.free = true; });
@@ -169,7 +245,7 @@ export class App {
       this.edgeX = this.free ? Math.max(-1, Math.min(1, (e.clientX / innerWidth - 0.5) * 2)) : 0; this.edgeY = this.free ? (e.clientY / innerHeight - 0.5) * 2 : 0;
     });
     this.canvas.addEventListener('mousedown', (e) => {
-      if (!this.playing()) return; this.sfx.unlock();
+      if (!this.playing() || mode.touch) return; this.sfx.unlock();
       if (!this.locked && !this.free) { this.grab(); return; }
       if (e.button === 0) { this.down = true; if (!this.flex?.active) this.primaryDown(); }
       if (e.button === 2) { if (this.flex?.active) this.stopFlex(); else this.secondary(); }
@@ -214,7 +290,7 @@ export class App {
   }
   say(r: Result): void { this.sfx.play(r.sound); if (r.msg) this.hud.toast(r.msg, r.ok ? '' : 'bad'); }
   setTool(i: Item): void { if (this.tool !== i) { if (this.game?.st.hand && (i === 'flex' || this.tool === 'flex')) this.sfx.play('tile'); this.tool = i; this.hold = null; this.vmKey = ''; if (i === 'rail') this.cut = STOCK; } }
-  setGw(p: Phase): void { this.gw = p; if (!BELTS[p].includes(this.tool)) this.setTool(this.game!.kit(p)[0]); this.hud.openBag(); this.dirty = true; }
+  setGw(p: Phase): void { this.gw = p; if (!BELTS[p].includes(this.tool)) this.setTool(this.game!.kit(p)[0]); if (!mode.touch) this.hud.openBag(); this.dirty = true; }
 
   private wheel(d: number, fast: boolean, adjustOnly = false): void {
     const g = this.game!, t = this.target; if (this.flex?.active) return;
@@ -359,7 +435,7 @@ export class App {
     else if (this.tool === 'flex') { if (st.hand) { s = 'hit'; h = 'Klick: Nase ausschleifen'; } else h = st.laid.length ? 'Ziel auf eine abgelegte Dachpfanne.' : 'Nimm erst eine Dachpfanne heraus.'; }
     else if (this.tool === 'tile') h = 'Klick: Ersatzpfanne in die Hand nehmen';
     const c = this.player!.climbs(st), extra: string[] = [];
-    if (c) extra.push(`${key('E')} ${c.label}`); else if (this.nearCabinet()) extra.push(`${key('E')} Zählerschrank und Wechselrichter`);
+    if (mode.touch) { /* dafür gibt es die gelbe Taste */ } else if (c) extra.push(`${key('E')} ${c.label}`); else if (this.nearCabinet()) extra.push(`${key('E')} Zählerschrank und Wechselrichter`);
     this.hud.aimAt(s, `${h}${extra.length ? `<div style="margin-top:6px">${extra.join(' &nbsp; ')}</div>` : ''}`);
   }
   private plannedAt(h: RoofHit): boolean { const g = this.game!, sp = g.st.plan.sides[h.side]; if (!sp) return false; const f = roofOf(g.h); return lines(g.h, h.side, sp).some((l) => l.row === h.r && rafters(g.h, h.side, false).some((u) => u > l.u0 && u < l.u1 && Math.floor((u + f.half) / f.cw) === h.c)); }
@@ -471,9 +547,10 @@ export class App {
     this.flex!.start(g, this.flexArm); this.sfx.loop('flex', true); this.down = false;
   }
   private flexHint(i: FlexInfo): string {
-    if (this.flexArm === null) return `Hier ist kein Haken, an dem du Maß nehmen kannst. Beende mit ${key('E')} und stell dich an einen gesetzten Haken, dann ist der Bereich gelb markiert.`;
-    if (i.done >= 0.9) return `Fertig. ${key('E')} oder Rechtsklick legt die Flex weg.`;
+    if (this.flexArm === null) return `Hier ist kein Haken, an dem du Maß nehmen kannst. ${mode.touch ? 'Leg die Flex weg' : `Beende mit ${key('E')}`} und stell dich an einen gesetzten Haken, dann ist der Bereich gelb markiert.`;
+    if (i.done >= 0.9) return mode.touch ? 'Fertig. Leg die Flex weg.' : `Fertig. ${key('E')} oder Rechtsklick legt die Flex weg.`;
     if (i.off) return `${i.cutting ? '<b style="color:var(--bad)">Nicht hier schleifen.</b> ' : ''}Weiter nach ${i.off > 0 ? 'rechts' : 'links'} zum gelben Bereich.`;
+    if (mode.touch) return 'Das Gelbe muss weg. Schleifen gedrückt halten und mit dem anderen Daumen langsam darüberziehen.';
     return 'Das Gelbe muss weg. Taste halten und langsam darüberziehen.';
   }
   private flexDone = false;
@@ -547,7 +624,7 @@ export class App {
     }
     if (this.held && st.hand) { const t = this.tool === 'flex' ? Math.PI : 0; this.flipA += (t - this.flipA) * Math.min(1, dt * 9); const gr = this.held.parent!; gr.position.set(-0.17, 0.05, -0.12); gr.rotation.set(-0.65, this.flipA + 0.12, 0); }
     this.kick = Math.max(0, this.kick - dt * 5); const w = this.hold ? 0.002 : 0;
-    this.vm.position.set(0.2 + Math.sin(this.bob) * 0.006 + (Math.random() - 0.5) * w, -0.19 + Math.abs(Math.cos(this.bob)) * 0.006 + (Math.random() - 0.5) * w, -0.42 - Math.sin(this.kick * Math.PI) * 0.05);
+    this.vm.position.set(this.vmX + Math.sin(this.bob) * 0.006 + (Math.random() - 0.5) * w, -0.19 + Math.abs(Math.cos(this.bob)) * 0.006 + (Math.random() - 0.5) * w, -0.42 - Math.sin(this.kick * Math.PI) * 0.05);
   }
   private coach(): string {
     const g = this.game!, st = g.st, ph = phaseOf(g.h, st);
@@ -627,7 +704,7 @@ export class App {
   }
   private elecCoach(): string {
     const g = this.game!, st = g.st, s = this.elecStep(), roof = this.player!.roof;
-    if (!s) return `Am Zählerschrank mit ${key('E')} anschließen, messen und einschalten.`;
+    if (!s) return `Am Zählerschrank ${mode.touch ? '' : `mit ${key('E')} `}anschließen, messen und einschalten.`;
     if (g.count(s.mat) < 1) {
       // Kleinteile für die späteren Schritte gleich mitnennen, das spart Wege
       const later = tasks(g.h, st, 'elektrik').slice(0, 6).map((t, i) => { const m = USES[NEXT.elektrik![i]] ?? NEXT.elektrik![i]; return { m, n: t.need - t.have - g.count(m) }; }).filter((x) => x.n > 0 && x.m !== s.mat && !ITEMS[x.m].bulk);
@@ -667,8 +744,9 @@ export class App {
     if (this.playing()) {
       g.st.time += dt;
       if (this.free && !this.flex!.active) { const e = (x: number) => (Math.abs(x) > 0.72 ? Math.sign(x) * (Math.abs(x) - 0.72) * 3.6 : 0); this.look(e(this.edgeX) * 640 * dt, e(this.edgeY) * 420 * dt); }
-      const K = this.keys, dx = +K.has('KeyD') - +K.has('KeyA'), dz = +K.has('KeyS') - +K.has('KeyW');
-      if (!this.flex!.active) { p.move(g.st, dx, dz, dt, K.has('ShiftLeft')); if (dx || dz) this.bob += dt * 8; }
+      this.turning(dt);
+      const K = this.keys, T = this.touch, go = T.pace, dx = go ? T.x : +K.has('KeyD') - +K.has('KeyA'), dz = go ? T.y : +K.has('KeyS') - +K.has('KeyW');
+      if (!this.flex!.active) { p.move(g.st, dx, dz, dt, go || (K.has('ShiftLeft') ? 1.7 : 1)); if (dx || dz) this.bob += dt * 8; }
       const k = g.tick(dt); this.sfx.loop('lift', k.moving);
       for (const a of k.arrived) { this.sfx.play('clank'); this.hud.toast(a.ready ? 'Probefahrt geschafft, der Aufzug ist betriebsbereit. Schick ihn wieder herunter und belade ihn.' : a.up ? 'Der Schlitten ist oben.' : 'Der Schlitten ist unten.', a.ready ? 'good' : ''); }
       if (k.moving) this.yard!.move(g.st);
@@ -684,10 +762,10 @@ export class App {
       if (i.broken) { this.stopFlex(); this.say(g.breakTile('Die Pfanne ist gebrochen. Ersatz liegt in der Kiste „Ersatzpfanne“.')); }
     } else {
       this.hud.crossVisible(true); this.vm.visible = true;
-      if (this.playing()) { if (!this.hold) this.aim(); else if (this.down) this.primaryHold(dt); }
+      if (this.playing()) { if (!this.hold) this.aim(); else if (this.down) this.primaryHold(dt); if (this.turn && this.turn.left <= 0) { this.turn = null; if (!this.needsHold()) { this.primaryDown(); this.primaryUp(); } } }
       this.hud.showGauge(this.gauge()); this.viewModel(dt);
     }
-    this.measureMarks();
+    this.measureMarks(); if (mode.touch) this.touchState();
     this.hud.update(g, this.gw, this.tool, this.coach());
     w.focus(this.cam.position); w.tick(dt, this.cam.position);
     this.renderer.render(w.scene, this.cam);

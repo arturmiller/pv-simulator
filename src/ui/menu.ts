@@ -3,6 +3,7 @@ import { fmtKwp, HOUSES } from '../sim/houses';
 import type { House, Phase, State } from '../sim/types';
 import { store, type Settings } from '../store';
 import { btn, el, key } from './dom';
+import { BACK, mode } from './mode';
 
 export interface MenuApi { start(house: string, mode: State['mode'], fresh: boolean, from?: Phase): void; settings: Settings; apply(): void; load(st: State): void }
 
@@ -12,7 +13,7 @@ function picture(h: House): string {
   let m = ''; for (let r = 0; r < 2; r++) for (let c = 0; c < cols; c++) { const mx = 100 - (cols * mw) / 2 + c * mw; if (g && Math.abs(mx + mw / 2 - 100) < 17) continue; m += `<rect x="${mx + 0.6}" y="${y - roof * 0.86 + r * (roof * 0.38)}" width="${mw - 1.2}" height="${roof * 0.35}" fill="#12213d" stroke="#ffb81c" stroke-width=".7"/>`; }
   return `<svg viewBox="0 0 200 92" aria-hidden="true"><rect x="${x + 4}" y="${y}" width="${w - 8}" height="${hh}" fill="${h.wall}"/><path d="M${x - 4} ${y}h${w + 8}l-5 -${roof}h-${w - 2}z" fill="${h.tile}"/>${m}${g ? `<rect x="86" y="${y - roof * 0.7}" width="28" height="${roof * 0.55}" fill="${h.wall}"/><rect x="83" y="${y - roof * 0.78}" width="34" height="4" fill="#6e767d"/><rect x="91" y="${y - roof * 0.55}" width="18" height="${roof * 0.3}" fill="#54697a"/>` : ''}${h.obstacles.some((o) => o.kind === 'chimney') ? `<rect x="${x + w * 0.66}" y="${y - roof - 9}" width="9" height="${roof * 0.55}" fill="#9b4a36"/>` : ''}<path d="M0 88.5h200" stroke="#7c9a52" stroke-width="3"/></svg>`;
 }
-const ROWS: [string, string][] = [
+const ROWS = (): [string, string][] => [
   [`${key('W')} ${key('A')} ${key('S')} ${key('D')}`, `gehen, mit ${key('Umschalt')} schneller`],
   ['Maus', 'umsehen. Klick setzt ein Teil, gedrückt halten schraubt, bohrt oder schleift'],
   ['Rechtsklick', 'Teil ausbauen, Schraube lösen, Material zurücklegen'],
@@ -27,12 +28,30 @@ const ROWS: [string, string][] = [
   [`${key('T')} ${key('Z')} ${key('N')}`, 'Gewerk wechseln, rückgängig, Abnahme'],
   [key('Esc'), 'Pause'],
 ];
-export const KEYS = `<div class="keys">${ROWS.map(([a, b]) => `<span>${a}</span><span>${b}</span>`).join('')}</div>`;
+const TOUCH_ROWS = (): [string, string][] => [
+  ['Kreis links', 'gehen. Ganz nach außen geschoben läufst du schneller'],
+  ['Wischen', 'umsehen'],
+  ['Antippen', 'Teil nehmen oder setzen, genau dort, wo du hintippst'],
+  ['Große Taste', 'dasselbe für das Ziel in der Bildmitte. Gedrückt halten schraubt, bohrt oder schleift'],
+  [BACK, 'Teil ausbauen, Schraube lösen, Material zurücklegen'],
+  ['Nächstes Teil', 'nimmt das nächste nötige Teil in die Hand'],
+  ['Bild des Teils unten', 'Inventar: wählen, was du dabeihast'],
+  ['Gelbe Taste', 'erscheint an Leiter, Dach und Zählerschrank'],
+  ['▲ ▼', 'erscheinen bei Wasserwaage, Schiene und Schnur'],
+  ['☰', 'Bauplan, Material, Schutzausrüstung, Gewerk wechseln, rückgängig, Abnahme'],
+  ['Aufgabenfeld', 'antippen zeigt alle Aufgaben'],
+];
+export const keys = (): string => `<div class="keys">${(mode.touch ? TOUCH_ROWS() : ROWS()).map(([a, b]) => `<span>${a}</span><span>${b}</span>`).join('')}</div>`;
+
+/** Vollbild im Querformat. iPhones bieten das für Webseiten nicht an, dann fehlt der Knopf. */
+export function fullscreenButton(after?: () => void): HTMLElement[] {
+  const d = document.documentElement; if (!mode.touch || !d.requestFullscreen || document.fullscreenElement) return [];
+  return [btn('Vollbild', () => { after?.(); void d.requestFullscreen().then(() => (screen.orientation as unknown as { lock?(o: string): Promise<void> }).lock?.('landscape')).catch(() => {}); })];
+}
 
 export function menuScreen(api: MenuApi): HTMLElement {
   const root = el('div', 'menu'), inn = el('div', 'in'); root.append(inn);
   inn.innerHTML = '<h1>PV-Simulator</h1><p class="lead">Du bekommst ein Haus und eine Leistung. Gerüst, Haken, Schienen, Module und Anschluss baust du Teil für Teil selbst.</p>';
-  if (matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches) inn.append(el('p', 'warnbox', 'Das Spiel braucht Maus und Tastatur. Öffne es am besten am Computer.'));
   const cards = el('div', 'cards'); inn.append(cards);
   for (const h of HOUSES) {
     const s = store.load(h.id, 'auftrag'), best = store.best(h.id), c = el('div', 'card', `${picture(h)}<h2>${h.name}</h2><div class="kw">${fmtKwp(h.target)}</div><p>${h.text}</p>${best ? `<div class="stars" aria-label="${best} von 3 Sternen">${'★'.repeat(best)}${'☆'.repeat(3 - best)}</div>` : ''}`), b = el('div', 'btns');
@@ -48,11 +67,11 @@ export function menuScreen(api: MenuApi): HTMLElement {
   const g = el('div', 'foot'); inn.append(g);
   const snd = el('label', '', '<input type="checkbox"> Ton'); const ci = snd.querySelector('input')!; ci.checked = api.settings.sound; ci.onchange = () => { api.settings.sound = ci.checked; api.apply(); };
   const q = el('label', '', 'Grafik '), qs = el('select'); for (const k of ['hoch', 'niedrig']) { const o = el('option'); o.value = o.textContent = k; o.selected = k === api.settings.quality; qs.append(o); } qs.onchange = () => { api.settings.quality = qs.value as Settings['quality']; api.apply(); }; q.append(qs);
-  const m = el('label', '', 'Mausgefühl '), ms = el('input'); ms.type = 'range'; ms.min = '0.3'; ms.max = '2.5'; ms.step = '0.1'; ms.value = String(api.settings.sens); ms.oninput = () => { api.settings.sens = +ms.value; api.apply(); }; m.append(ms);
+  const m = el('label', '', mode.touch ? 'Wischgefühl ' : 'Mausgefühl '), ms = el('input'); ms.type = 'range'; ms.min = '0.3'; ms.max = '2.5'; ms.step = '0.1'; ms.value = String(api.settings.sens); ms.oninput = () => { api.settings.sens = +ms.value; api.apply(); }; m.append(ms);
   const file = el('input'); file.type = 'file'; file.accept = '.json'; file.hidden = true;
   file.onchange = async () => { const t = await file.files?.[0]?.text(); try { const st = JSON.parse(t ?? '') as State; if (st.v !== 1 || !HOUSES.some((h) => h.id === st.house) || !st.parts) throw new Error(); api.load(st); } catch { msg.textContent = 'Diese Datei ist kein Spielstand des PV-Simulators.'; } };
   const msg = el('span', 'mute');
-  g.append(snd, q, m, btn('Spielstand laden', () => file.click()), file, msg);
-  const k = el('details', 'foot'); k.innerHTML = `<summary style="cursor:pointer">Steuerung</summary>${KEYS}`; inn.append(k);
+  g.append(snd, q, m, ...fullscreenButton(), btn('Spielstand laden', () => file.click()), file, msg);
+  const k = el('details', 'foot'); k.innerHTML = '<summary style="cursor:pointer">Steuerung</summary><div></div>'; k.ontoggle = () => { k.lastElementChild!.innerHTML = keys(); }; inn.append(k);
   return root;
 }

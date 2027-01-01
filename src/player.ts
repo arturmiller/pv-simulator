@@ -58,11 +58,11 @@ export class Player {
     return Math.abs(x) > 34 || Math.abs(z) > 30;
   }
 
-  move(st: State, dx: number, dz: number, dt: number, run: boolean): void {
+  move(st: State, dx: number, dz: number, dt: number, pace: number): void {
     const len = Math.hypot(dx, dz);
     const target = () => this.floor(this.pos[0], this.pos[2], this.pos[1]);
     if (len > 0) {
-      const sp = (this.roof ? 1.9 : 3.1) * (run ? 1.7 : 1) * dt, s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+      const sp = (this.roof ? 1.9 : 3.1) * pace * dt, s = Math.sin(this.yaw), c = Math.cos(this.yaw);
       const wx = ((dx * c + dz * s) / len) * sp, wz = ((-dx * s + dz * c) / len) * sp;
       for (const [ax, az] of [[wx, 0], [0, wz]]) this.tryStep(st, this.pos[0] + ax, this.pos[2] + az);
       this.walk += sp;
