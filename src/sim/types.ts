@@ -10,11 +10,11 @@ export type Item =
   // Dach
   | 'hook' | 'shim' | 'driver' | 'screw' | 'flex' | 'tile'
   // Schienen
-  | 'rail' | 'joiner' | 'wrench' | 'tbolt' | 'cord' | 'cable' | 'pa'
+  | 'rail' | 'joiner' | 'wrench' | 'tbolt' | 'cord' | 'pa'
   // Module
-  | 'module' | 'plug' | 'endc' | 'midc' | 'meter'
+  | 'module' | 'plug' | 'cable' | 'endc' | 'midc' | 'meter'
   // Elektrik
-  | 'vent' | 'dc' | 'bracket' | 'inverter' | 'battery' | 'crimp' | 'mc4' | 'label';
+  | 'vent' | 'dc' | 'bracket' | 'inverter' | 'battery' | 'label';
 
 export type Phase = 'mass' | 'plan' | 'geruest' | 'haken' | 'schienen' | 'module' | 'elektrik' | 'abbau' | 'abnahme';
 
@@ -115,6 +115,8 @@ export interface State {
   finished: boolean;
   stats: Stats;
   nextId: number;
+  /** Modulkabel werden einzeln verbunden. Fehlt bei älteren Spielständen. */
+  cables?: 1;
 }
 
 export interface Issue { cat: 'safety' | 'quality' | 'material'; text: string; n: number; pts: number; p?: V3 }

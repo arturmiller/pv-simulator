@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { autobuild, perfectCut } from '../src/sim/auto';
+import { ITEMS } from '../src/sim/catalog';
+import { join, joints, leadErr, moduleStep, openLeads, route, torqueErr, type Step } from '../src/sim/cables';
 import { Player } from '../src/player';
 import { atBoard, boardHit, boardPos } from '../src/sim/board';
 import { electric, measureString, stringVoltage, voltageAt } from '../src/sim/electric';
@@ -236,6 +238,71 @@ describe('Bauplan', () => {
   });
 });
 
+/** Montiert die Module Schritt für Schritt wie im Spiel, mit denselben Sperren */
+const mount = (g: Game, until: (s: Step) => boolean = () => false): Step[] => {
+  const log: Step[] = [];
+  for (let n = 0; n < 1000; n++) {
+    const s = moduleStep(g.h, g.st); if (!s || until(s)) return log; log.push(s); const k = s.keys[0];
+    if (s.item === 'wrench') { expect(torqueErr(g.st, g.st.parts[k])).toBeUndefined(); g.st.parts[k].nm = 13; continue; }
+    const r = g.place(slots(g.h, g.st, s.item).find((x) => x.key === k)!); expect([k, r.msg, r.ok]).toEqual([k, r.msg, true]);
+  }
+  throw new Error('hängt');
+};
+describe('Modulmontage', () => {
+  const ready = (id: string) => { const g = built(id, 'schienen'); g.creative = true; return g; };
+  const seq = (l: Step[]) => l.map((s) => s.item).filter((x, i, a) => x !== a[i - 1]);
+  it('führt Modul für Modul durch die Reihe', () => {
+    const g = ready('garage'), l = mount(g);
+    expect(seq(l).slice(0, 10)).toEqual(['module', 'endc', 'wrench', 'midc', 'module', 'plug', 'wrench', 'midc', 'module', 'plug']);
+    expect(l.slice(-4).map((s) => s.item)).toEqual(['endc', 'endc', 'wrench', 'wrench']);
+    for (const t of tasks(g.h, g.st, 'module')) expect([t.label, t.have]).toEqual([t.label, t.need]);
+  });
+  it('sperrt das nächste Modul, bis Klemmen und Kabel des letzten fertig sind', () => {
+    const g = ready('garage'), err = (k: string) => slots(g.h, g.st, 'module').find((s) => s.key === k)!.err, put = (i: Item, k: string) => g.place(slots(g.h, g.st, i).find((s) => s.key === k)!);
+    expect(err('module:S:0.1')).toContain('Rand'); expect(put('module', 'module:S:0.0').ok).toBe(true);
+    expect(err('module:S:0.2')).toContain('Reihe nach'); expect(err('module:S:0.1')).toContain('Endklemmen');
+    mount(g, (s) => s.item === 'midc'); expect(err('module:S:0.1')).toContain('Mittelklemmen');
+    mount(g, (s) => s.item === 'module'); const c = g.st.parts['midc:S:0.0.0:0'];
+    expect(torqueErr(g.st, c)).toContain('nächste Modul'); expect(put('module', 'module:S:0.1').ok).toBe(true);
+    expect(torqueErr(g.st, c)).toContain('Kabel'); expect(err('module:S:0.2')).toContain('Kabel');
+    expect(put('plug', 'plug:S:0').ok).toBe(true); expect(torqueErr(g.st, c)).toBeUndefined();
+  });
+  it('lässt eine Reihe auch von der anderen Seite beginnen und gibt Module wieder her', () => {
+    const g = ready('garage'); expect(g.place(slots(g.h, g.st, 'module').find((s) => s.key === 'module:S:0.3')!).ok).toBe(true);
+    mount(g, () => parts(g.st, 'module').length === 2); expect(Object.keys(g.st.parts)).toContain('module:S:0.2');
+    const m = g.st.parts['module:S:0.2']; expect(g.remove(m).ok).toBe(true); expect(g.st.parts['midc:S:0.0.0:2']).toBeTruthy(); expect(g.remove(g.st.parts['module:S:0.3']).ok).toBe(false);
+    mount(g); expect(moduleStep(g.h, g.st)).toBeNull();
+  });
+  it('verbindet nur die Kabel, die zusammengehören', () => {
+    const g = ready('efh'); mount(g); const st = g.st;
+    for (const p of [...parts(st, 'plug'), ...parts(st, 'cable')]) delete st.parts[p.key];
+    const l = openLeads(g.h, st), at = (i: number, pol: string) => l.find((x) => x.i === i && x.pol === pol)!; expect(l).toHaveLength(32);
+    expect(join(g.h, st, at(0, '+'), at(1, '-'), 'plug')).toMatchObject({ key: 'plug:S:0' }); expect(join(g.h, st, at(1, '-'), at(0, '+'), 'plug')).toMatchObject({ key: 'plug:S:0' });
+    expect(join(g.h, st, at(0, '+'), at(1, '+'), 'plug')).toContain('Plus gehört an Minus'); expect(join(g.h, st, at(1, '+'), at(1, '-'), 'plug')).toContain('selben Modul');
+    expect(leadErr(st, at(0, '-'), 'plug')).toContain('Strangkabel'); expect(leadErr(st, at(15, '+'), 'dc')).toContain('Durchgangspfanne'); expect(leadErr(st, at(3, '+'), 'dc')).toBeTruthy();
+    // Am Kamin liegen zwei Module nicht nebeneinander
+    expect(join(g.h, st, at(6, '+'), at(7, '-'), 'plug')).toContain('Verlängerungskabel'); expect(join(g.h, st, at(6, '+'), at(7, '-'), 'cable')).toMatchObject({ key: 'cable:S:6' });
+  });
+  it('führt Kabel um Kamin und Gaube herum', () => {
+    for (const h of HOUSES) for (const o of h.obstacles) {
+      const v = (o.v0 + o.v1) / 2, w = route(h, o.side, [o.u0 - 0.4, v], [o.u1 + 0.4, v]);
+      expect(w.length).toBe(4); w.slice(1).forEach((p, i) => { for (let t = 0; t <= 1; t += 0.05) { const u = w[i][0] + (p[0] - w[i][0]) * t, x = w[i][1] + (p[1] - w[i][1]) * t; expect(u > o.u0 && u < o.u1 && x > o.v0 && x < o.v1).toBe(false); } });
+    }
+  });
+  it('übernimmt alte Spielstände mit Kabel an der Schiene und gecrimpten Steckern', () => {
+    for (const id of ['garage', 'efh', 'altbau']) {
+      const s = JSON.parse(JSON.stringify(built(id, 'elektrik').st)); delete s.cables;
+      for (const k of Object.keys(s.parts)) if (k.startsWith('cable:')) { const i = k.replace('cable', 'plug'); s.parts[i] = { ...s.parts[k], key: i, item: 'plug' }; delete s.parts[k]; }
+      for (const k of Object.keys(s.parts)) if (k.startsWith('dc:')) delete s.parts[k];
+      for (const k of ['dc:S', 'mc4:S:+', 'mc4:S:-', 'cable:S:0.0.0']) s.parts[k] = { ...s.parts['vent:S'], key: k, item: k.split(':')[0], line: 'S:0.0.0' };
+      s.belt = { mc4: 2, cable: 1 }; s.site.out.S.mc4 = 4;
+      const g = new Game(s); expect(phaseOf(g.h, g.st)).toBe('abbau'); expect(g.st.power).toBe(true); expect(g.st.belt).toEqual({}); expect(inspectPv(g.h, g.st)).toEqual([]);
+      for (const x of ['module', 'elektrik'] as const) for (const t of tasks(g.h, g.st, x)) expect([t.label, t.have]).toEqual([t.label, t.need]);
+      expect(inStock(g.h, g.st, 'S', 'dc')).toBe(0); expect(Object.values(g.st.parts).some((p) => !(p.item in ITEMS))).toBe(false);
+    }
+  });
+});
+
 describe('Elektrik', () => {
   it('straft Arbeiten unter Spannung', () => {
     const g = built('garage', 'module'); g.creative = true;
@@ -249,16 +316,23 @@ describe('Elektrik', () => {
     expect(measureString(g.h, g.st, 'S', 'voc').good).toBe(true);
   });
   it('baut ab dem zweiten Haus einen Fehler ab Werk ein, der nach neuem Stecken weg ist', () => {
-    const g = built('efh', 'schienen'); g.creative = true;
-    for (;;) { const s = slots(g.h, g.st, 'module').find((x) => !x.err); if (!s) break; g.place(s); }
-    for (;;) { const s = slots(g.h, g.st, 'plug')[0]; if (!s) break; g.place(s); }
-    const bad = parts(g.st, 'plug').filter((p) => p.bad); expect(bad.length).toBe(1);
-    g.remove(bad[0]); g.place(slots(g.h, g.st, 'plug')[0]); expect(parts(g.st, 'plug').some((p) => p.bad)).toBe(false);
+    for (const id of ['efh', 'altbau']) {
+      const g = built(id, 'schienen'); g.creative = true; mount(g);
+      const bad = joints(g.st).filter((p) => p.bad); expect(bad.length).toBe(1);
+      g.remove(bad[0]); g.place(slots(g.h, g.st, bad[0].item)[0]); expect(joints(g.st).some((p) => p.bad)).toBe(false);
+    }
   });
-  it('meldet Verpolung', () => {
-    const g = built('garage', 'elektrik'); electric.dcSwitch(g);
-    electric.dc(g, 'S+', 'DC1-'); electric.dc(g, 'S-', 'DC1+');
-    expect(measureString(g.h, g.st, 'S', 'voc').value.startsWith('-')).toBe(true); expect(electric.dcSwitch(g).ok).toBe(false);
+  it('nimmt Strangkabel nur in der passenden Buchse an', () => {
+    const g = built('altbau', 'elektrik'); g.creative = false;
+    expect(electric.undc(g, 'S+').msg).toContain('Lichtbogen'); expect(g.st.stats.shocks).toBe(1);
+    electric.dcSwitch(g); expect(electric.undc(g, 'S+').ok).toBe(false);
+    for (const l of parts(g.st, 'label')) g.remove(l);
+    for (const e of ['S+', 'S-', 'N+', 'N-']) expect(electric.undc(g, e).ok).toBe(true);
+    expect(stringVoltage(g.st, 'S')).toBeGreaterThan(500); expect(measureString(g.h, g.st, 'S', 'voc').good).toBe(false);
+    expect(electric.dc(g, 'S+', 'DC1-').msg).toContain('Plusbuchse'); expect(electric.dc(g, 'S+', 'DC2+').ok).toBe(true);
+    expect(electric.dc(g, 'S-', 'DC1-').msg).toContain('dasselbe Paar'); expect(electric.dc(g, 'N-', 'DC2-').msg).toContain('anderen Strang');
+    expect(electric.dc(g, 'N+', 'DC2+').msg).toContain('schon ein Kabel'); expect(electric.dc(g, 'S-', 'DC2-').ok).toBe(true);
+    expect(measureString(g.h, g.st, 'S', 'voc').good).toBe(true); g.undo(); expect(g.st.el.dc['S-']).toBeUndefined();
   });
 });
 

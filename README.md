@@ -43,6 +43,7 @@ npm run build:single   # alles in einer HTML-Datei, dist-single/
 | Linksklick am Aufzug | aufstellen, beladen, fahren (gelber Schaltkasten), oben entladen |
 | Rechtsklick auf Stapel, Schlitten, Ladebühne | zurücklegen, ausräumen, wieder aufladen |
 | F | Materialübersicht: was liegt wo |
+| Linksklick auf ein Kabel | in die Hand nehmen, der zweite Klick verbindet es: mit dem Kabel des Nachbarmoduls oder der Buchse am Wechselrichter. Grün heißt, es passt |
 | Linksklick mit Dachpfanne | auf die offene Stelle einsetzen, sonst ablegen; mit der Flex dreht sie sich von selbst um |
 | H | Schutzausrüstung |
 | Linksklick auf die Bautafel | Bauplan ansehen und zeichnen; die Tafel steht rechts vor dem Haus |
@@ -70,6 +71,10 @@ Hinweistexte sind für Maus und Tastatur geschrieben, `src/ui/mode.ts` übersetz
 
 Alles Material liegt sichtbar im Lager, in der Menge aus dem Bauplan plus etwas Reserve. Gerüstteile trägt man von Hand. Den Aufzug stellt man in sechs Schritten auf, ein grünes Schild zeigt jeweils die nächste Stelle. Dachmaterial kommt nur mit dem Aufzug nach oben: 4 Module, 8 Schienen oder 8 Kisten je Fahrt. Ist etwas aufgebraucht, bringt der Transporter gegen Punktabzug Nachschub.
 
+## Module und Kabel
+
+Module montiert man der Reihe nach: erstes Modul, Endklemmen festziehen, Mittelklemmen setzen, nächstes Modul, Kabel verbinden, Mittelklemmen festziehen und so weiter. Das passende Werkzeug kommt dabei von selbst in die Hand. Nebeneinander liegende Module steckt man direkt zusammen, sonst braucht man ein Verlängerungskabel. Vom ersten und letzten Modul führt je ein Strangkabel zum Wechselrichter.
+
 ## Veröffentlichen mit GitHub Pages
 
 `.github/workflows/pages.yml` testet und baut bei jedem Push. Veröffentlicht wird nur vom Zweig `main` und nur, wenn das Repository öffentlich ist (im kostenlosen Tarif gibt es Pages nicht für private Repositories).
@@ -80,7 +85,7 @@ Alles Material liegt sichtbar im Lager, in der Menge aus dem Bauplan plus etwas 
 
 ## Aufbau
 
-- `src/sim/`: Spielregeln ohne Grafik. `houses.ts` Häuser, `plan.ts` Bauplan und Stückliste, `slots.ts` Einrastpunkte, `game.ts` Handgriffe, `yard.ts` Lagerplatz und Aufzug, `board.ts` Bautafel, `electric.ts` Strings und Anschluss, `rules.ts` Gerüstfreigabe, Abnahme und Sterne
+- `src/sim/`: Spielregeln ohne Grafik. `houses.ts` Häuser, `plan.ts` Bauplan und Stückliste, `slots.ts` Einrastpunkte, `game.ts` Handgriffe, `yard.ts` Lagerplatz und Aufzug, `board.ts` Bautafel, `cables.ts` Modulkabel, Kabelwege und Reihenfolge der Montage, `electric.ts` Strings und Anschluss, `rules.ts` Gerüstfreigabe, Abnahme und Sterne
 - `src/view/`: Darstellung mit Three.js, Flex-Nahansicht und Geräusche
 - `src/ui/`: Touch-Bedienung, Menü, Bauplan, Materialübersicht, Elektrik, Bericht
 - `tests/`: Tests der Spielregeln

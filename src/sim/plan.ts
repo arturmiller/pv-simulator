@@ -1,4 +1,5 @@
 import { colAt, hasTile, obstacleAt, rafters, roofOf } from './geometry';
+import { direct } from './cables';
 import { MODULE_GAP, MODULE_H, MODULE_W } from './houses';
 import { anchorCount, scaffoldOf } from './scaffold';
 import type { House, Item, Plan, Side, SidePlan } from './types';
@@ -114,8 +115,9 @@ export function billOfMaterials(h: House, plan: Plan): [Item, number][] {
     a('ring', anchors); a('holder', anchors); a('net', b);
     const hk = plannedHooks(h, side, sp).length, ls = lines(h, side, sp);
     a('hook', hk); a('screw', hk * 2);
-    for (const x of ls) { const n = Math.ceil((x.u1 - x.u0) / STOCK); a('rail', n); a('joiner', n - 1); a('endc', 2); a('midc', x.c1 - x.c0); a('pa', 1); if (x.k === 0) a('cable', 1); }
-    a('tbolt', hk); a('module', cells(sp).length); a('vent', 1); a('dc', 1); a('mc4', 2); a('label', 2);
+    for (const x of ls) { const n = Math.ceil((x.u1 - x.u0) / STOCK); a('rail', n); a('joiner', n - 1); a('endc', 2); a('midc', x.c1 - x.c0); a('pa', 1); }
+    a('tbolt', hk); a('module', cells(sp).length); a('vent', 1); a('dc', 2); a('label', 2);
+    const o = stringOrder(sp); a('cable', o.slice(1).filter((c, i) => !direct(o[i], c)).length);
   }
   a('bracket', 1); a('inverter', 1);
   return [...m].filter(([, n]) => n > 0);

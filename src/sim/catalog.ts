@@ -47,20 +47,18 @@ export const ITEMS: Record<Item, ItemInfo> = {
   wrench: t('Drehmomentschlüssel', 'Drehmo', 'Gedrückt halten und im grünen Bereich loslassen'),
   tbolt: p('Hammerkopfschraube mit Mutter', 'Schrauben', 0, 10, 60, 'Wird mit dem Drehmomentschlüssel gesetzt'),
   cord: t('Richtschnur', 'Schnur', 'Schiene anvisieren, mit dem Mausrad oder ↑ ↓ auf 0 mm bringen'),
-  cable: p('Stringkabel mit Clips', 'Kabel', 0, 2, 12, 'An der unteren Schiene jeder Modulreihe entlangführen'),
   pa: p('Erdungsklemme', 'Erdung', 0, 4, 24, 'Eine je Schienenstrang für den Potentialausgleich'),
   module: p('Solarmodul 440 W', 'Modul', 8, 1, 1, 'Auf die Schienen legen, geplanter Platz leuchtet'),
-  plug: t('Stecker verbinden', 'Stecker', 'Zwischen zwei Modulen gedrückt halten, bis es klickt'),
-  endc: p('Endklemme', 'Endkl.', 0, 8, 60, 'An jedes Ende einer Modulreihe'),
-  midc: p('Mittelklemme', 'Mittelkl.', 0, 8, 60, 'Zwischen zwei Module'),
+  plug: t('Kabel verbinden', 'Kabel', 'Ein Kabel anklicken, dann das andere. Grün heißt, es passt'),
+  cable: p('Verlängerungskabel', 'Verläng.', 0, 2, 12, 'Für Module, die nicht direkt nebeneinander liegen: erst das eine Modulkabel anklicken, dann das andere'),
+  endc: p('Endklemme', 'Endkl.', 0, 8, 60, 'An jedes Ende einer Modulreihe, eine je Schiene'),
+  midc: p('Mittelklemme', 'Mittelkl.', 0, 8, 60, 'An die freie Modulkante, festziehen erst nach dem nächsten Modul'),
   meter: t('Multimeter', 'Multimeter', 'Steckverbindung anvisieren und Spannung ablesen'),
   vent: p('Durchgangspfanne', 'Durchgang', 0.5, 1, 2, 'Statt einer herausgenommenen Pfanne einsetzen'),
-  dc: p('DC-Leitung', 'DC-Leitung', 0, 1, 2, 'An der Durchgangspfanne einführen, läuft bis zum Wechselrichter'),
+  dc: p('Strangkabel', 'Strangkabel', 0, 2, 4, 'Auf das freie Kabel am ersten oder letzten Modul klicken, dann auf die Buchse am Wechselrichter'),
   bracket: p('Wandhalter', 'Wandhalter', 1, 1, 1, 'An der Giebelwand anhalten und festbohren'),
   inverter: p('Wechselrichter', 'Wechselr.', 8, 1, 1, 'In den Wandhalter einhängen'),
   battery: p('Batteriespeicher (optional)', 'Speicher', 8, 1, 1, 'Neben den Wechselrichter stellen'),
-  crimp: t('Crimpzange', 'Crimpzange', 'Leitungsende am Wechselrichter anvisieren und gedrückt halten'),
-  mc4: p('MC4-Stecker', 'MC4-Stecker', 0, 4, 8, 'Wird mit der Crimpzange gesetzt'),
   label: p('Kabelbeschriftung', 'Schild', 0, 4, 8, 'An jedes Leitungsende'),
 };
 
@@ -69,14 +67,14 @@ export const BELTS: Record<Phase, Item[]> = {
   plan: ['tape'],
   geruest: ['pad', 'spindle', 'level', 'frame', 'ledger', 'diag', 'deck', 'hatch', 'post', 'bolt', 'guard', 'toe', 'hammer', 'ring', 'holder', 'net', 'sign'],
   haken: ['hand', 'hook', 'shim', 'driver', 'flex', 'tile'],
-  schienen: ['rail', 'joiner', 'cord', 'wrench', 'cable', 'pa', 'hand'],
-  module: ['module', 'plug', 'endc', 'midc', 'wrench', 'meter'],
-  elektrik: ['hand', 'vent', 'dc', 'bracket', 'inverter', 'battery', 'crimp', 'label', 'meter'],
+  schienen: ['rail', 'joiner', 'cord', 'wrench', 'pa', 'hand'],
+  module: ['module', 'endc', 'wrench', 'midc', 'plug', 'cable', 'meter'],
+  elektrik: ['hand', 'vent', 'dc', 'bracket', 'inverter', 'battery', 'plug', 'cable', 'label', 'meter'],
   abbau: ['hand'],
   abnahme: ['hand', 'meter'],
 };
 /** Verbrauchsmaterial, das ein Werkzeug vom Gürtel nimmt */
-export const USES: Partial<Record<Item, Item>> = { driver: 'screw', wrench: 'tbolt', crimp: 'mc4' };
+export const USES: Partial<Record<Item, Item>> = { driver: 'screw', wrench: 'tbolt' };
 
 export const PHASES: Phase[] = ['mass', 'plan', 'geruest', 'haken', 'schienen', 'module', 'elektrik', 'abbau', 'abnahme'];
 export const PHASE_NAME: Record<Phase, string> = {

@@ -8,7 +8,7 @@ import type { Bag, House, Item, Lift, Q4, Side, Site, State, V3 } from './types'
 export const CRATED: Item[] = ['hook', 'shim', 'screw', 'tile', 'joiner', 'tbolt', 'cable', 'pa', 'endc', 'midc', 'vent', 'dc'];
 /** Alles, was nur mit dem Aufzug nach oben kommt */
 export const UP: Item[] = ['module', 'rail', ...CRATED];
-export const GROUND: Item[] = ['inverter', 'bracket', 'mc4', 'label', 'battery'];
+export const GROUND: Item[] = ['inverter', 'bracket', 'label', 'battery'];
 const FRAMEWORK = SCAFFOLD.filter((i) => i !== 'sign');
 export const STOCKED: Item[] = [...UP, ...GROUND, ...FRAMEWORK];
 
@@ -51,7 +51,7 @@ export function delivered(h: House, st: State): Record<Side, Bag> {
   for (const side of h.sides) {
     const sp = st.plan.sides[side]; if (!sp) continue;
     const b = bag[side], more = (i: Item, n: number) => { if (b[i]) b[i]! += n; };
-    for (const [i, n] of billOfMaterials(h, { sides: { [side]: sp }, done: true })) if (side === one || !GROUND.includes(i) || i === 'mc4' || i === 'label') b[i] = n;
+    for (const [i, n] of billOfMaterials(h, { sides: { [side]: sp }, done: true })) if (side === one || !GROUND.includes(i) || i === 'label') b[i] = n;
     more('hook', 2); more('screw', 6); more('rail', 1); more('joiner', 1); more('tbolt', 3); more('pa', 1); more('endc', 1); more('midc', 2); more('bolt', 2);
     // Verankern darf man an jeder Achse, auch an mehr als den nötigen
     if (b.ring) b.ring = b.holder = Math.max(b.ring, (sp.scaffold.bays + 1) * sp.scaffold.levels);
@@ -124,7 +124,7 @@ const PILES: Partial<Record<Item, Grid>> = {
 const CRATE: V3 = [0.44, 0.3, 0.36];
 const crateSpot = (i: Item): V3 => { const k = CRATED.indexOf(i); return [1.4 + (k % 4) * 0.5, BASE + Math.floor(k / 4) * 0.32, 0]; };
 /** Kleine Kartons, die unten bleiben */
-const CARTON: Partial<Record<Item, V3>> = { mc4: [8.25, BASE, 0.12], label: [8.25, BASE + 0.32, 0.12] };
+const CARTON: Partial<Record<Item, V3>> = { label: [8.25, BASE, 0.12] };
 
 const shift = (o: V3, s: number, [x, y, z]: V3): V3 => [o[0] + x, o[1] + y, o[2] + s * z];
 const around = (c: V3, w: V3): Box => ({ min: [c[0] - w[0] / 2, c[1], c[2] - w[2] / 2], max: [c[0] + w[0] / 2, c[1] + w[1], c[2] + w[2] / 2] });

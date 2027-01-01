@@ -19,7 +19,7 @@ class Crates {
       const wood = new THREE.MeshStandardMaterial({ color: '#c79a5e', roughness: 0.9 }), tex = canvasTex(352, 240, (c) => {
         c.fillStyle = '#c79a5e'; c.fillRect(0, 0, 352, 240); c.fillStyle = 'rgba(80,50,20,.35)'; for (const y of [58, 118, 178]) c.fillRect(0, y, 352, 4);
         c.fillStyle = '#fff8e6'; c.fillRect(22, 66, 308, 108); c.fillStyle = '#1d2329'; c.textAlign = 'center'; c.textBaseline = 'middle';
-        const t = { tbolt: 'Hammerkopf', cable: 'Stringkabel', shim: 'Plättchen', label: 'Schilder', vent: 'Durchgang' }[p.item as 'vent'] ?? ITEMS[p.item].short;
+        const t = { tbolt: 'Hammerkopf', cable: 'Verlängerung', shim: 'Plättchen', label: 'Schilder', vent: 'Durchgang' }[p.item as 'vent'] ?? ITEMS[p.item].short;
         let s = 62; do { c.font = `bold ${s}px sans-serif`; s -= 2; } while (c.measureText(t).width > 290); c.fillText(t, 176, 122);
       });
       const lab = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 });

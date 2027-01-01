@@ -1,3 +1,4 @@
+import { joints, moduleStep, torqueErr } from './cables';
 import { electric, usedSides, WIRES } from './electric';
 import { cellX, NC, NOTCH, NR, type Game } from './game';
 import { armLocal, colAt, rafters, roofOf, toWorld } from './geometry';
@@ -47,13 +48,19 @@ export function autobuild(g: Game, upTo: Phase, release = true, from: Phase = 'g
         st.lines[l.id] = 0;
       }
       all('joiner'); all('tbolt'); for (const b of parts(st, 'tbolt')) b.nm = 27;
-      all('cable'); all('pa');
+      all('pa');
     }
     if (ph === 'module') {
-      all('module'); all('plug');
-      for (const p of parts(st, 'plug')) p.bad = false;
-      all('endc'); all('midc');
-      for (const c of [...parts(st, 'endc'), ...parts(st, 'midc')]) c.nm = 13;
+      for (let guard = 0; ; guard++) {
+        const x = moduleStep(h, st); if (!x) break;
+        if (guard > 2000) throw new Error(`Modulmontage hängt: ${x.text}`);
+        for (const k of x.item === 'module' ? x.keys.slice(0, 1) : x.keys) {
+          if (x.item === 'wrench') { const why = torqueErr(st, st.parts[k]); if (why) throw new Error(`${k}: ${why}`); st.parts[k].nm = 13; continue; }
+          const r = g.place(slots(h, st, x.item).find((y) => y.key === k)!);
+          if (!r.ok) throw new Error(`${k}: ${r.msg}`);
+        }
+      }
+      for (const p of joints(st)) p.bad = false;
     }
     if (ph === 'elektrik') {
       for (const side of usedSides(h, st)) {
@@ -64,10 +71,12 @@ export function autobuild(g: Game, upTo: Phase, release = true, from: Phase = 'g
         const v = ventSlot(h, st, { side, u: 0, v: 0, t: 0, p: [0, 0, 0], c, r })!;
         g.place(v);
       }
-      all('dc'); all('bracket'); all('inverter'); all('mc4'); all('label');
+      all('dc'); all('bracket'); all('inverter');
+      usedSides(h, st).forEach((s, i) => { electric.dc(g, `${s}+`, `DC${i + 1}+`); electric.dc(g, `${s}-`, `DC${i + 1}-`); });
+      all('label');
       electric.main(g); electric.lock(g); electric.test(g);
       for (const w of WIRES) electric.wire(g, w, w);
-      usedSides(h, st).forEach((s, i) => { electric.dc(g, `${s}+`, `DC${i + 1}+`); electric.dc(g, `${s}-`, `DC${i + 1}-`); for (const m of ['voc', 'isc', 'riso'] as const) electric.measure(g, s, m); });
+      usedSides(h, st).forEach((s) => { for (const m of ['voc', 'isc', 'riso'] as const) electric.measure(g, s, m); });
       electric.pe(g); electric.lock(g); electric.main(g); electric.dcSwitch(g);
     }
     if (ph === 'abbau') for (let guard = 0; guard < 5000 && !st.dismantled; guard++) {

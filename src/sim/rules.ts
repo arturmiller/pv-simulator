@@ -1,5 +1,6 @@
+import { clampTight, joints } from './cables';
 import { SCAFFOLD } from './catalog';
-import { plugsBad, polarity, stringVoltage, usedSides, WIRES } from './electric';
+import { plugsBad, stringVoltage, usedSides, WIRES } from './electric';
 import { hookGap, measurePoints, spindleOk, torqueRange } from './game';
 import { groundY, rafters, RAFTER_W, roofOf, sgn, tileKey, toWorld } from './geometry';
 import { billOfMaterials, cells, moduleCount, plannedHooks, stringOrder } from './plan';
@@ -126,7 +127,6 @@ export function inspectPv(h: House, st: State): Issue[] {
       if (!b || (b.nm ?? 0) < a) o.add('tl', Q(3, (n) => pl(n, 'Schienenverschraubung ist', 'Schienenverschraubungen sind') + ' locker oder fehlt'), hk.p);
       else if (b.nm! > z + 2) o.add('th', Q(2, (n) => pl(n, 'Schienenverschraubung ist', 'Schienenverschraubungen sind') + ' überdreht'), hk.p);
     }
-    if (l.k === 0 && !st.parts[`cable:${l.id}`]) o.add('cable', Q(4, (n) => pl(n, 'Modulreihe', 'Modulreihen') + ' ohne befestigtes Stringkabel'), mid);
     if (!st.parts[`pa:${l.id}`]) o.add('pa', Q(5, (n) => pl(n, 'Schienenstrang', 'Schienenstränge') + ' ohne Erdungsklemme', 'safety'), mid);
     const need = [`endc:${l.id}:L`, `endc:${l.id}:R`];
     for (let c = l.c0; c < l.c1; c++) need.push(`midc:${l.id}:${c}`);
@@ -137,7 +137,7 @@ export function inspectPv(h: House, st: State): Issue[] {
       else if (c.nm! > z + 1.5) o.add('clh', Q(2, (n) => pl(n, 'Modulklemme ist', 'Modulklemmen sind') + ' überdreht'), c.p);
     }
   }
-  for (const s of usedSides(h, st)) for (const pol of ['+', '-']) if (st.parts[`dc:${s}`] && !st.parts[`label:${s}:${pol}`]) o.add('label', Q(2, (n) => pl(n, 'Leitungsende', 'Leitungsenden') + ' ohne Beschriftung'));
+  for (const s of usedSides(h, st)) for (const pol of ['+', '-']) if (st.parts[`dc:${s}:${pol}`] && !st.parts[`label:${s}:${pol}`]) o.add('label', Q(2, (n) => pl(n, 'Leitungsende', 'Leitungsenden') + ' ohne Beschriftung'));
   return o.list();
 }
 
@@ -204,17 +204,16 @@ export function tasks(h: House, st: State, ph: Phase): Task[] {
       T('Verbinder', cnt(st, 'joiner'), ls.reduce((a, l) => a + Math.max(railsOf(st, l.id).length - 1, 0), 0)),
       T('Stränge ausgerichtet', ls.filter((l) => l.id in st.lines && Math.abs(st.lines[l.id]) <= 2).length, ls.length),
       T('An Haken festgezogen', parts(st, 'tbolt').filter((b) => (b.nm ?? 0) >= 25).length, Math.max(1, usedHooks)),
-      T('Stringkabel verlegt', cnt(st, 'cable'), ls.filter((l) => l.k === 0).length), T('Erdungsklemmen', cnt(st, 'pa'), ls.length)]; }
+      T('Erdungsklemmen', cnt(st, 'pa'), ls.length)]; }
     case 'module': {
       const need = moduleCount(st.plan), plugs = us.reduce((a, s) => a + Math.max(0, stringOrder(st.plan.sides[s]!).length - 1), 0);
       const cl = ls.reduce((a, l) => a + 2 + l.c1 - l.c0, 0), all = [...parts(st, 'endc'), ...parts(st, 'midc')];
-      return [T('Module gelegt', cnt(st, 'module'), need), T('Stecker verbunden', cnt(st, 'plug'), plugs), T('Klemmen gesetzt', all.length, cl), T('Klemmen festgezogen', all.filter((c) => (c.nm ?? 0) >= 12).length, cl)];
+      return [T('Module gelegt', cnt(st, 'module'), need), T('Modulkabel verbunden', joints(st).length, plugs), T('Klemmen gesetzt', all.length, cl), T('Klemmen festgezogen', all.filter(clampTight).length, cl)];
     }
     case 'elektrik': {
       const n = us.length, m = st.el.meas;
-      return [T('Durchgangspfanne', cnt(st, 'vent'), n), T('DC-Leitung', cnt(st, 'dc'), n), T('Wandhalter', cnt(st, 'bracket'), 1), T('Wechselrichter', cnt(st, 'inverter'), 1),
-        T('Stecker gecrimpt', cnt(st, 'mc4'), 2 * n), T('Leitungen beschriftet', cnt(st, 'label'), 2 * n), T('Adern im Zählerschrank', WIRES.filter((w) => st.el.wires[w]).length, 5),
-        T('DC angeschlossen', us.filter((s) => polarity(st, s) !== 0).length, n),
+      return [T('Durchgangspfanne', cnt(st, 'vent'), n), T('Strangkabel an den Modulen', cnt(st, 'dc'), 2 * n), T('Wandhalter', cnt(st, 'bracket'), 1), T('Wechselrichter', cnt(st, 'inverter'), 1),
+        T('Strangkabel am Wechselrichter', us.reduce((a, s) => a + ['+', '-'].filter((p) => st.el.dc[`${s}${p}`]).length, 0), 2 * n), T('Leitungen beschriftet', cnt(st, 'label'), 2 * n), T('Adern im Zählerschrank', WIRES.filter((w) => st.el.wires[w]).length, 5),
         T('Messungen', us.reduce((a, s) => a + ['voc', 'isc', 'riso'].filter((k) => m[`${k}:${s}`]).length, 0) + (m.pe ? 1 : 0), 3 * n + 1), T('Anlage am Netz', st.power ? 1 : 0, 1)];
     }
     case 'abbau': { const left = Object.values(st.parts).filter((p) => SCAFFOLD.includes(p.item) && p.item !== 'sign').length; return [T(left ? `Gerüstteile abbauen, noch ${left}` : 'Gerüst abgebaut', st.dismantled ? 1 : 0, 1)]; }
