@@ -14,13 +14,18 @@ button.main{background:var(--sun);border-color:var(--sun);color:#1b1503;font-wei
 .tasks h2{margin:0 0 2px;font-size:20px;line-height:1.2}.tasks p{margin:0 0 8px;color:var(--mute);font-size:14.5px}
 .tasks ul{list-style:none;margin:0;padding:0;font-size:14.5px}.tasks li{display:flex;justify-content:space-between;gap:10px;padding:1.5px 0}.tasks li.done{color:var(--ok)}.tasks li b{font-weight:600;white-space:nowrap}
 .info{position:absolute;right:14px;top:14px;background:rgba(20,32,43,.82);padding:8px 12px;border-radius:6px;font-size:14.5px;text-align:right;text-shadow:none}.info b{font-size:18px}.info .ppe{color:var(--mute)}.info .ppe.on{color:var(--ok)}
-.belt{position:absolute;left:12px;right:12px;bottom:12px;text-align:center}
-.belt .row{display:flex;gap:4px;justify-content:center}
-.slot{flex:0 1 72px;min-width:0;height:54px;background:rgba(20,32,43,.82);border:1px solid var(--line);border-radius:5px;padding:4px 3px;font-size:12px;letter-spacing:-.01em;line-height:1.15;text-shadow:none;position:relative;display:flex;flex-direction:column;justify-content:flex-end;text-align:center;overflow:hidden}
-.slot i{position:absolute;left:5px;top:2px;font-style:normal;color:var(--mute);font-size:12px}.slot u{position:absolute;right:5px;top:2px;text-decoration:none;font-weight:600;font-size:13px}.slot u.zero{color:var(--bad)}
+/* Inventar: rechts unten das Teil in der Hand, beim Wechseln kurz die Leiste mit allem Mitgeführten */
+.held{position:absolute;right:14px;bottom:14px;width:250px;display:flex;flex-direction:column;align-items:flex-end;text-align:right;line-height:1.25;transition:opacity .15s}.held.away{opacity:0}
+.held>b{font-size:18px}.held small{font-size:14px;color:#dfe8ec}.held p{margin:4px 0 0;font-size:14.5px;background:rgba(20,32,43,.72);border-radius:5px;padding:3px 9px 5px;text-shadow:none}.none{color:#ff9c8c}
+.held .pic{position:relative;width:132px;height:84px;margin-bottom:3px;background:rgba(20,32,43,.72);border-bottom:3px solid var(--sun);border-radius:6px 6px 0 0}.held .pic img{width:100%;height:100%;object-fit:contain;padding:6px 10px}.held .pic.empty{border-color:var(--bad)}.pic.empty img{opacity:.35}
+.held .pic u{position:absolute;right:7px;bottom:1px;text-decoration:none;font-weight:600;font-size:24px;line-height:1.2;text-shadow:0 0 4px #14202b,0 1px 3px #14202b}u.zero{color:var(--bad)}
+.load{display:flex;align-items:center;gap:8px;font-size:13px;margin-top:6px}.load i{width:70px;height:5px;border-radius:3px;background:rgba(20,32,43,.82);overflow:hidden}.load i b{display:block;height:100%;background:var(--sun)}
+.bag{position:absolute;left:12px;right:12px;bottom:14px;text-align:center;opacity:0;transform:translateY(10px);transition:opacity .15s,transform .15s}.bag.open{opacity:1;transform:none}.bag .load{justify-content:center}
+.bag .row{display:flex;gap:5px;justify-content:center}.bag .hint{margin:0 auto 7px;font-size:15px;background:rgba(20,32,43,.78);border-radius:5px;padding:3px 12px 5px;width:max-content;max-width:100%;text-shadow:none}.bag .hint b{font-size:18px}
+.slot{flex:0 1 92px;min-width:0;height:78px;background:rgba(20,32,43,.82);border:1px solid var(--line);border-radius:5px;padding:4px 3px;font-size:13px;line-height:1.15;text-shadow:none;position:relative;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden}.slot.first{margin-left:12px}
+.slot img{flex:1;min-height:0;width:100%;object-fit:contain;padding:2px 12px}.slot span{white-space:nowrap}.slot i{position:absolute;left:5px;top:2px;font-style:normal;color:var(--mute);font-size:12px}.slot u{position:absolute;right:5px;top:2px;text-decoration:none;font-weight:600;font-size:15px}
 .slot.sel{background:var(--sun);color:#1b1503;border-color:#fff3d0}.slot.sel i,.slot.sel u{color:#1b1503}
-.slot.use{margin-left:-4px;border-left-style:dashed;border-radius:0 5px 5px 0;background:rgba(20,32,43,.6)}.slot.use.on{border-color:var(--sun);color:var(--sun)}.belt .hint .none{color:#ff9c8c}
-.belt .hint{margin:0 auto 6px;font-size:15px;background:rgba(20,32,43,.72);border-radius:5px;padding:3px 12px 5px;width:max-content;max-width:100%;text-shadow:none}.belt .hint b{font-size:17px}.belt.busy .hint{visibility:hidden}
+.bag .spare{margin:6px auto 0;font-size:14px;width:max-content;max-width:100%;background:rgba(20,32,43,.72);border-radius:5px;padding:2px 10px 3px;text-shadow:none}
 .toast{position:absolute;left:50%;top:15%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;align-items:center}
 .toast div{background:rgba(20,32,43,.92);border-left:4px solid var(--blue);border-radius:4px;padding:7px 14px;font-size:17px;text-shadow:none;max-width:560px}.toast .bad{border-color:var(--bad)}.toast .good{border-color:var(--ok)}
 .gauge{position:absolute;left:50%;top:calc(50% + 112px);transform:translateX(-50%);width:360px;text-align:center;background:rgba(20,32,43,.86);border-radius:6px;padding:8px 12px 10px;text-shadow:none}
@@ -60,5 +65,5 @@ select,input[type=number]{font:inherit;color:inherit;background:#0f1a22;border:1
 .iss{list-style:none;padding:0;margin:6px 0 14px}.iss li{padding:4px 10px;border-left:4px solid var(--bad);background:rgba(255,122,102,.1);margin:4px 0;display:flex;justify-content:space-between;gap:12px}
 .keys{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;font-size:15.5px;margin:8px 0 14px}
 @media(max-width:900px){.plan{grid-template-columns:1fr}.tasks{width:230px}}
-@media(max-height:720px){.tasks ul{font-size:13.5px}.tasks p{font-size:13.5px}.slot{height:46px}}
+@media(max-height:720px){.tasks ul{font-size:13.5px}.tasks p{font-size:13.5px}.slot{height:66px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

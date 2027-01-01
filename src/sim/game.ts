@@ -1,4 +1,4 @@
-import { CARRY, ITEMS, SCAFFOLD } from './catalog';
+import { BELTS, CARRY, ITEMS, SCAFFOLD, USES } from './catalog';
 import { armLocal, colAt, fromWorld, groundY, hash, hasTile, roofOf, sgn, tileKey, toWorld } from './geometry';
 import { houseById } from './houses';
 import { emptyPlan, goodPlan, lines, stringOrder } from './plan';
@@ -6,7 +6,7 @@ import { inspectScaffold } from './rules';
 import { endName, MAX_BAYS, plainScaffold, scaffoldFaults, scaffoldOf } from './scaffold';
 import { hookOffset, hookPos, PAD_H, parts, planLines, railRange, railsOf, scaffolds, screwsOf } from './slots';
 import { CRATED, delivered, emptySite, firstSide, inStock, isEmpty, LIFT_READY, LIFT_SPEED, LIFT_STEPS, liftGeo, liftShown, loadOf, settle, share, STOCKED, TOP_MAX, type Spot } from './yard';
-import type { Bag, HandTile, House, Issue, Item, Part, Plan, Result, Side, Slot, State, V3 } from './types';
+import type { Bag, HandTile, House, Issue, Item, Part, Phase, Plan, Result, Side, Slot, State, V3 } from './types';
 
 /** Raster der Nase auf der Unterseite: Spalten quer, Reihen in der Tiefe */
 export const NC = 56, NR = 3;
@@ -84,6 +84,10 @@ export class Game {
   private done(r: Result): Result { this.onChange(); return r; }
 
   count(i: Item): number { return this.creative ? 99 : (this.st.belt[i] ?? 0); }
+  /** Was man im Gewerk zur Hand hat: erst die Werkzeuge, dann nur das Material, das man wirklich dabeihat */
+  kit(gw: Phase): Item[] { const b = BELTS[gw]; return [...b.filter((i) => ITEMS[i].tool), ...b.filter((i) => !ITEMS[i].tool && this.count(i) > 0)]; }
+  /** Was man außerdem mit sich trägt, im Gewerk aber nicht braucht */
+  spare(gw: Phase): Item[] { const b = BELTS[gw].flatMap((i) => [i, USES[i] ?? i]); return (Object.keys(this.st.belt) as Item[]).filter((i) => this.st.belt[i]! > 0 && !b.includes(i)); }
   load(): number { return Object.entries(this.st.belt).reduce((n, [i, c]) => n + ITEMS[i as Item].bulk * (c ?? 0), 0); }
   private use(i: Item): boolean {
     if (!this.creative) { if (this.count(i) < 1) return false; this.st.belt[i]!--; }

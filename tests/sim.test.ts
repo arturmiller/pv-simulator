@@ -350,3 +350,15 @@ describe('Lager und Aufzug', () => {
     expect(CRATED.length).toBe(12);
   });
 });
+
+describe('Inventar', () => {
+  it('zeigt Werkzeuge und nur das Material, das man dabeihat', () => {
+    const g = new Game(newState('garage', 'uebung'));
+    expect(g.kit('geruest')).toEqual(['level', 'hammer', 'sign']);
+    g.st.belt = { frame: 2, pad: 4, bolt: 0, hook: 3, screw: 5 };
+    expect(g.kit('geruest')).toEqual(['level', 'hammer', 'sign', 'pad', 'frame']);
+    expect(g.spare('geruest')).toEqual(['hook', 'screw']);
+    expect(g.kit('haken')).toEqual(['hand', 'chalk', 'driver', 'flex', 'hook']);
+    expect(g.spare('haken')).toEqual(['frame', 'pad']);
+  });
+});

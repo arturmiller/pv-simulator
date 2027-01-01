@@ -36,7 +36,7 @@ npm run build:single   # alles in einer HTML-Datei, dist-single/
 | W A S D, Umschalt | gehen, schneller gehen |
 | Maus, Linksklick | umsehen, Teil setzen; gedrückt halten schraubt, bohrt oder schleift |
 | Rechtsklick | Teil ausbauen oder Schraube lösen |
-| Mausrad, 1 bis 0 | Teil oder Werkzeug wählen |
+| Mausrad, ← →, 1 bis 0 | Inventar aufklappen und wählen, was du dabeihast |
 | X | nächstes nötiges Teil in die Hand nehmen |
 | E | Leiter, Dach, Zählerschrank |
 | Linksklick im Lager | Teil vom Stapel oder ganze Kiste nehmen |
