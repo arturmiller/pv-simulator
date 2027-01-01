@@ -1,3 +1,4 @@
+import { boardBlocks } from './sim/board';
 import { fromWorld, groundY, roofOf, sgn, toWorld } from './sim/geometry';
 import { bayAt } from './sim/scaffold';
 import { scaffoldOf, scaffolds, type Scaffold } from './sim/slots';
@@ -55,6 +56,7 @@ export class Player {
       if ((z >= 0 ? 'S' : 'N') === o.side && x > o.u0 - R && x < o.u1 + R && w.v > o.v0 - R && w.v < o.v1 + R) return true;
     }
     if (!this.roof && y < 1.2) for (const side of h.sides) { const o = yardOrigin(h, side), dx = x - o[0], dz = sgn(side) * (z - o[2]); if (YARD_BLOCKS.some(([a, b, c, d], i) => (i < 2 || side === 'S') && dx > a - R && dx < b + R && dz > c - R && dz < d + R)) return true; }
+    if (!this.roof && y < 1.2 && boardBlocks(h, x, z, R)) return true;
     return Math.abs(x) > 34 || Math.abs(z) > 30;
   }
 

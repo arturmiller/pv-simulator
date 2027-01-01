@@ -1,3 +1,4 @@
+import { BOARD_AT } from '../sim/board';
 import { PHASE_NAME } from '../sim/catalog';
 import { fmtKwp, HOUSES } from '../sim/houses';
 import type { House, Phase, State } from '../sim/types';
@@ -20,11 +21,12 @@ const ROWS = (): [string, string][] => [
   ['Klick im Lager', 'Teil vom Stapel oder ganze Kiste nehmen. Am Aufzug: beladen, fahren, entladen'],
   [`Mausrad, ${key('←')} ${key('→')}, ${key('1')} … ${key('0')}`, `Inventar: wählen, was du dabeihast. Wasserwaage, Schiene und Schnur stellst du mit dem Rad oder ${key('↑')} ${key('↓')} ein`],
   [key('X'), 'nächstes nötiges Teil in die Hand nehmen'],
-  [key('E'), 'Leiter, Dach, Zählerschrank'],
+  [key('E'), 'Leiter, Dach, Bautafel, Zählerschrank'],
   [key('F'), 'Materialübersicht: was liegt wo'],
   ['Klick mit Dachpfanne', 'auf die offene Stelle einsetzen, sonst ablegen. Mit der Flex dreht sie sich von selbst um'],
   [key('H'), 'Schutzausrüstung an- und ablegen'],
-  [`${key('B')} ${key('P')}`, 'Bauplan öffnen, Planvorschau ein und aus'],
+  ['Klick auf die Bautafel', `Bauplan ansehen und zeichnen. Sie steht ${BOARD_AT}`],
+  [key('P'), 'Planvorschau ein und aus'],
   [`${key('T')} ${key('Z')} ${key('N')}`, 'Gewerk wechseln, rückgängig, Abnahme'],
   [key('Esc'), 'Pause'],
 ];
@@ -36,9 +38,9 @@ const TOUCH_ROWS = (): [string, string][] => [
   [BACK, 'Teil ausbauen, Schraube lösen, Material zurücklegen'],
   ['Nächstes Teil', 'nimmt das nächste nötige Teil in die Hand'],
   ['Bild des Teils unten', 'Inventar: wählen, was du dabeihast'],
-  ['Gelbe Taste', 'erscheint an Leiter, Dach und Zählerschrank'],
+  ['Gelbe Taste', 'erscheint an Leiter, Dach, Bautafel und Zählerschrank'],
   ['▲ ▼', 'erscheinen bei Wasserwaage, Schiene und Schnur'],
-  ['☰', 'Bauplan, Material, Schutzausrüstung, Gewerk wechseln, rückgängig, Abnahme'],
+  ['☰', 'Material, Planvorschau, Schutzausrüstung, Gewerk wechseln, rückgängig, Abnahme'],
   ['Aufgabenfeld', 'antippen zeigt alle Aufgaben'],
 ];
 export const keys = (): string => `<div class="keys">${(mode.touch ? TOUCH_ROWS() : ROWS()).map(([a, b]) => `<span>${a}</span><span>${b}</span>`).join('')}</div>`;

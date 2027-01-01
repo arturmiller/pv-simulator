@@ -181,7 +181,7 @@ export function tasks(h: House, st: State, ph: Phase): Task[] {
   const us = usedSides(h, st), ls = planLines(h, st);
   switch (ph) {
     case 'mass': return measurePoints(h).map((m) => T(st.measured.includes(m.key) ? `${m.label}: ${m.value}` : m.label, st.measured.includes(m.key) ? 1 : 0, 1));
-    case 'plan': return [T('Bauplan zeichnen (B)', st.plan.done ? 1 : 0, 1)];
+    case 'plan': return [T('Bauplan an der Bautafel zeichnen', st.plan.done ? 1 : 0, 1)];
     case 'geruest': {
       const b = new Map(billOfMaterials(h, st.plan)), scs = scaffolds(h, st), n = (i: Item) => b.get(i) ?? 0;
       const decks = scs.reduce((a, s) => a + s.bays * s.levels, 0);

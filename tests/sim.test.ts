@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { autobuild, perfectCut } from '../src/sim/auto';
+import { Player } from '../src/player';
+import { atBoard, boardHit, boardPos } from '../src/sim/board';
 import { electric, measureString, stringVoltage, voltageAt } from '../src/sim/electric';
 import { Game, hookGap, newState } from '../src/sim/game';
 import { armLocal, fromWorld, rafters, roofOf, toWorld } from '../src/sim/geometry';
@@ -197,6 +199,22 @@ describe('Dachhaken', () => {
   });
   it('rechnet die Plättchen in die Bügelhöhe ein', () => {
     expect(hookGap({ gap0: -1, shims: 2 } as never)).toBe(5);
+  });
+});
+
+describe('Bautafel', () => {
+  it('steht frei und ist vom Boden aus erreichbar', () => {
+    for (const h of HOUSES) {
+      const g = new Game(newState(h.id, 'uebung')), b = boardPos(h), p = new Player(h, [b[0] - 1.2, b[1], b[2] + 1.2]), eye = p.eye(), d: V3 = [b[0] - eye[0], b[1] + 1.5 - eye[1], b[2] - eye[2]], n = Math.hypot(...d);
+      const look = d.map((x) => x / n) as V3;
+      expect(atBoard(h, p.pos)).toBe(true); expect(boardHit(h, eye, look, 3.3)).toBeCloseTo(n, 1); expect(boardHit(h, eye, [-look[0], look[1], -look[2]], 3.3)).toBe(null);
+      p.refresh(g.st); p.yaw = -Math.PI / 4; for (let i = 0; i < 60; i++) p.move(g.st, 0, -1, 0.05, 1);
+      // Die Tafel hält auf, man läuft nicht hindurch
+      expect(p.pos[0] - b[0] - (p.pos[2] - b[2])).toBeLessThan(0);
+    }
+  });
+  it('ist vom Startplatz, vom Zählerschrank und vom Dach aus nicht zu bedienen', () => {
+    for (const h of HOUSES) for (const p of [[-0.6, 0, h.D / 2 + 3.4], [h.L / 2 + 2.1, 0, 0], [boardPos(h)[0], 4, boardPos(h)[2]]] as V3[]) expect(atBoard(h, p)).toBe(false);
   });
 });
 
