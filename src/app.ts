@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BELTS, ITEMS, PHASE_NAME, PHASES, SCAFFOLD, USES } from './sim/catalog';
 import { autobuild } from './sim/auto';
+import { atBoard, BOARD_AT, boardHit } from './sim/board';
 import { usedSides, voltageAt } from './sim/electric';
 import { Game, hookGap, measurePoints, newState, spindleOk, torqueRange, type MeasurePoint } from './sim/game';
 import { colAt, dist, fromWorld, groundY, rafters, roofOf, tileKey, toWorld } from './sim/geometry';
@@ -24,11 +25,12 @@ import { FlexView, type FlexInfo } from './view/flexview';
 import { PartRenderer, itemGeo, shapeOf } from './view/partmesh';
 import { toolGeo } from './view/tools';
 import { World } from './view/world';
+import { BoardView } from './view/boardview';
 import { YardView } from './view/yardview';
 
 type Target =
   | { k: 'slot'; s: Slot } | { k: 'part'; p: Part } | { k: 'tile'; hit: RoofHit } | { k: 'open'; hit: RoofHit } | { k: 'lay'; hit: RoofHit | null }
-  | { k: 'laid'; t: LaidTile } | { k: 'measure'; m: MeasurePoint } | { k: 'spot'; s: Spot } | null;
+  | { k: 'laid'; t: LaidTile } | { k: 'measure'; m: MeasurePoint } | { k: 'spot'; s: Spot } | { k: 'board' } | null;
 const NEXT: Partial<Record<Phase, Item[]>> = {
   geruest: ['pad', 'spindle', 'level', 'frame', 'ledger', 'diag', 'deck', 'hatch', 'post', 'bolt', 'guard', 'toe', 'holder', 'net', 'sign'],
   schienen: ['rail', 'joiner', 'cord', 'wrench', 'cable', 'pa'], module: ['module', 'plug', 'midc', 'wrench'],
@@ -45,7 +47,7 @@ export class App {
   private hud = new Hud();
   readonly sfx = new Sfx();
   settings: Settings = store.settings();
-  game: Game | null = null; world: World | null = null; player: Player | null = null; private pr: PartRenderer | null = null; private yard: YardView | null = null;
+  game: Game | null = null; world: World | null = null; player: Player | null = null; private pr: PartRenderer | null = null; private yard: YardView | null = null; private board: BoardView | null = null;
   private modal: HTMLElement | null = null; private menuEl: HTMLElement | null = null;
   tool: Item = 'tape'; gw: Phase = 'mass';
   private cut = STOCK; private target: Target = null;
@@ -64,7 +66,7 @@ export class App {
     tap: (x, y) => this.tap(x, y),
     primary: (on) => { this.sfx.unlock(); this.down = on; if (!on) this.primaryUp(); else if (this.playing() && !this.flex?.active) { this.turn = null; this.primaryDown(); } },
     secondary: () => { if (this.playing() && !this.flex?.active) this.secondary(); },
-    use: () => { if (!this.playing()) return; if (this.flex?.active) this.stopFlex(); else if (this.canUse()) this.use(); else if (this.gw === 'plan') this.planner(); else if (this.gw === 'abnahme') this.finish(); },
+    use: () => { if (!this.playing()) return; if (this.flex?.active) this.stopFlex(); else if (this.canUse()) this.use(); else if (this.gw === 'abnahme') this.finish(); },
     next: () => { if (this.playing()) this.suggest(); },
     adjust: (d, fast) => { if (this.playing()) this.wheel(d, fast, true); },
     menu: () => { this.stopFlex(); this.pause(); },
@@ -112,10 +114,10 @@ export class App {
     const t = this.target; if (t?.k === 'part') return this.tool === 'driver' || this.tool === 'wrench';
     return t?.k === 'slot' && !t.s.err && ['hole', 'bracket', 'mc4', 'plug', 'screw', 'tbolt'].includes(t.s.item);
   }
-  private canUse(): boolean { return !!this.player!.climbs(this.game!.st) || this.nearCabinet(); }
+  private canUse(): boolean { return !!this.player!.climbs(this.game!.st) || this.nearBoard() || this.nearCabinet(); }
   private touchState(): void {
     const t = this.target, g = this.game!, flex = !!this.flex?.active, c = this.player!.climbs(g.st), adjust = !flex && ((this.tool === 'rail' && g.count('rail') > 0 && t?.k !== 'spot') || (t?.k === 'part' && (this.tool === 'level' || this.tool === 'cord')));
-    const use = flex ? 'Flex weglegen' : c ? c.label : this.nearCabinet() ? 'Zählerschrank' : this.gw === 'plan' ? 'Bauplan öffnen' : this.gw === 'abnahme' ? 'Abnahme' : null;
+    const use = flex ? 'Flex weglegen' : c ? c.label : this.nearBoard() ? 'Bauplan öffnen' : this.nearCabinet() ? 'Zählerschrank' : this.gw === 'abnahme' ? 'Abnahme' : null;
     this.touch.update({ primary: flex ? 'Schleifen' : this.actionName(), ready: flex || !!t || ((this.tool === 'flex' || this.tool === 'tile') && !this.game!.st.site.carry), use, adjust, flex });
   }
   private actionName(): string {
@@ -128,6 +130,7 @@ export class App {
       case 'lay': return 'Ablegen';
       case 'laid': return 'Nehmen';
       case 'measure': return 'Messen';
+      case 'board': return 'Öffnen';
       case 'spot': {
         const s = t.s, held = !!st.site.carry || !!st.belt.module || !!st.belt.rail;
         if (s.kind === 'build') return 'Aufbauen'; if (s.kind === 'switch') return 'Fahren';
@@ -164,10 +167,10 @@ export class App {
     if (brief) this.briefing();
   }
   private load(st: State): void {
-    this.world?.dispose(); this.pr?.dispose(); this.yard?.dispose(); this.flex?.dispose();
+    this.world?.dispose(); this.pr?.dispose(); this.yard?.dispose(); this.board?.dispose(); this.flex?.dispose();
     this.game = new Game(st); this.game.onChange = () => { this.dirty = true; };
-    this.world = new World(this.game.h); this.pr = new PartRenderer(this.game.h.tile); this.yard = new YardView(this.game.h, this.game.h.tile);
-    this.world.scene.add(this.pr.group, this.yard.group, this.cam, this.ov, this.issueMarks); this.issueMarks.clear();
+    this.world = new World(this.game.h); this.pr = new PartRenderer(this.game.h.tile); this.yard = new YardView(this.game.h, this.game.h.tile); this.board = new BoardView(this.game.h);
+    this.world.scene.add(this.board.group, this.pr.group, this.yard.group, this.cam, this.ov, this.issueMarks); this.issueMarks.clear();
     this.flex = new FlexView(this.cam, this.world.tileMat, this.game.h.tile);
     this.resize();
     this.player = new Player(this.game.h, [-0.6, groundY(this.game.h, 0), this.game.h.D / 2 + 3.4]);
@@ -178,7 +181,7 @@ export class App {
   private enter(grab = true): void { this.menuEl?.remove(); this.menuEl = null; this.hud.root.classList.remove('off'); if (grab) this.grab(); }
   private briefing(): void {
     const g = this.game!, s = el('div', 'sheet'); s.style.maxWidth = '720px';
-    s.append(el('h1', '', g.h.name), el('p', '', `${g.st.mode === 'frei' ? 'Freies Bauen: Du entscheidest, wie viele Module aufs Dach kommen.' : `Auftrag: ${g.h.target} Module, zusammen ${de((g.h.target * 440) / 1000, 1)} kWp.`} ${g.h.text}`), el('p', '', 'Zuerst nimmst du mit dem Laser-Maßband das Aufmaß, dann zeichnest du mit B den Bauplan. Fehler verhindert das Spiel nicht, sie zeigen sich spätestens bei der Abnahme.'), el('h3', '', 'Steuerung'), el('div', '', keys()), btn('Los geht’s', () => this.closeModal(), 'main'));
+    s.append(el('h1', '', g.h.name), el('p', '', `${g.st.mode === 'frei' ? 'Freies Bauen: Du entscheidest, wie viele Module aufs Dach kommen.' : `Auftrag: ${g.h.target} Module, zusammen ${de((g.h.target * 440) / 1000, 1)} kWp.`} ${g.h.text}`), el('p', '', `Zuerst nimmst du mit dem Laser-Maßband das Aufmaß, dann zeichnest du an der Bautafel ${BOARD_AT} den Bauplan. Fehler verhindert das Spiel nicht, sie zeigen sich spätestens bei der Abnahme.`), el('h3', '', 'Steuerung'), el('div', '', keys()), btn('Los geht’s', () => this.closeModal(), 'main'));
     this.open(s);
   }
   private save(): void { if (this.game && this.game.st.mode !== 'uebung') store.save(this.game.st); }
@@ -197,7 +200,7 @@ export class App {
     b.append(btn('Weiter', () => this.closeModal(), 'main'));
     if (mode.touch) {
       const g = this.game, run = (k: string) => () => { this.closeModal(); this.key(k, '', false); };
-      b.append(btn('Bauplan', run('b')), btn('Material', run('f')), btn('Rückgängig', run('z')), btn(`Schutzausrüstung ${g.st.ppe ? 'ablegen' : 'anlegen'}`, run('h')), btn(`Planvorschau ${this.overlay ? 'aus' : 'an'}`, run('p')), ...fullscreenButton(() => this.closeModal()));
+      b.append(btn('Material', run('f')), btn('Rückgängig', run('z')), btn(`Schutzausrüstung ${g.st.ppe ? 'ablegen' : 'anlegen'}`, run('h')), btn(`Planvorschau ${this.overlay ? 'aus' : 'an'}`, run('p')), ...fullscreenButton(() => this.closeModal()));
       const t = el('div', 'tabs'); for (const p of ['geruest', 'haken', 'schienen', 'module', 'elektrik', 'abbau'] as Phase[]) t.append(btn(PHASE_NAME[p], () => { this.closeModal(); this.setGw(p); }, p === this.gw ? 'on' : ''));
       works.append(el('h3', '', 'Gewerk wechseln'), t);
     }
@@ -275,7 +278,7 @@ export class App {
       case 'f': this.open(stockPanel(g, this.gw === 'mass' || this.gw === 'plan' ? 'geruest' : this.gw, () => this.closeModal())); break;
       case 'x': this.suggest(); break;
       case 'h': g.st.ppe = !g.st.ppe; this.sfx.play('cloth'); this.hud.toast(g.st.ppe ? 'Schutzbrille, Gehörschutz und Staubmaske angelegt' : 'Schutzausrüstung abgelegt', g.st.ppe ? 'good' : ''); break;
-      case 'b': this.planner(); break;
+      case 'b': this.hud.toast(`Der Bauplan hängt an der Bautafel ${BOARD_AT}.`); break;
       case 'p': this.overlay = !this.overlay; this.dirty = true; this.hud.toast(this.overlay ? 'Planvorschau an' : 'Planvorschau aus'); break;
       case 't': { const o: Phase[] = ['geruest', 'haken', 'schienen', 'module', 'elektrik', 'abbau']; this.setGw(o[(o.indexOf(this.gw) + 1) % o.length]); break; }
       case 'z': this.say(g.undo()); break;
@@ -338,8 +341,13 @@ export class App {
     return b;
   }
   private nearCabinet(): boolean { const e = eDist(this.game!.h, this.game!.st), p = this.player!.pos; return !this.player!.roof && Math.hypot(p[0] - e.cab[0], p[2] + 0.1) < 2.8 && p[1] < 1; }
+  /** Nur hier lässt sich der Bauplan ansehen und zeichnen */
+  private nearBoard(): boolean { return !this.player!.roof && atBoard(this.game!.h, this.player!.pos); }
+  /** Der nächste Schritt führt an die Bautafel */
+  private boardDue(): boolean { const g = this.game!, st = g.st; return st.plan.done ? this.lastPhase === 'geruest' && !st.released && planFaults(g.h, st.plan).length > 0 : this.lastPhase === 'plan'; }
   private use(): void {
     const g = this.game!, c = this.player!.climbs(g.st);
+    if (this.nearBoard() && !c) { this.planner(); return; }
     if (this.nearCabinet() && !c) { this.open(electricPanel(g, (r) => this.say(r), () => this.closeModal())); return; }
     if (!c) return;
     const heavy = c.ladder ? g.ladderBlock() : undefined;
@@ -392,10 +400,12 @@ export class App {
       const s = pickSpot(this.spotCache.filter((x) => { const a = x.kind === 'stock' ? null : liftGeo(g.h, st, x.side); return x.up === (!!a && p.pos[1] > a.deck - 0.5); }), o, d, REACH);
       if (s) t = { k: 'spot', s };
     }
+    if (!p.roof && boardHit(g.h, o, d, REACH) !== null) t = { k: 'board' };
     // Mit einer Pfanne in der Hand legt ein Klick sie ab, wenn es hier sonst nichts zu tun gibt
     if (st.hand && i !== 'flex' && (!t || (t.k === 'slot' && t.s.err))) t = { k: 'lay', hit };
     this.target = t; this.label();
     this.yard!.highlight(t?.k === 'spot' ? t.s : null, this.spotCache.filter((x) => x.kind === 'build'));
+    this.board!.highlight(t?.k === 'board', this.boardDue());
     // Vorschau
     let gh: Slot | null = null;
     if (t?.k === 'slot' && !['screw', 'hole', 'shim'].includes(t.s.item)) gh = { ...t.s, err: g.blocker(t.s) };
@@ -431,11 +441,12 @@ export class App {
     else if (t?.k === 'lay') { s = ''; h = this.player!.roof && !t.hit ? 'Schau auf die Dachfläche, um die Pfanne abzulegen.' : 'Klick: Pfanne hier ablegen'; }
     else if (t?.k === 'laid') { s = 'hit'; h = this.tool === 'flex' ? 'Pfanne aufnehmen und Nase ausschleifen' : 'Pfanne aufnehmen'; }
     else if (t?.k === 'measure') { s = 'hit'; h = `${t.m.label} messen`; }
+    else if (t?.k === 'board') { s = 'hit'; h = `Bautafel<small>${st.plan.done ? 'Klick öffnet den Bauplan' : 'Klick: Bauplan zeichnen'}</small>`; }
     else if (t?.k === 'spot') { [s, h] = this.spotLabel(t.s); }
     else if (this.tool === 'flex') { if (st.hand) { s = 'hit'; h = 'Klick: Nase ausschleifen'; } else h = st.laid.length ? 'Ziel auf eine abgelegte Dachpfanne.' : 'Nimm erst eine Dachpfanne heraus.'; }
     else if (this.tool === 'tile') h = 'Klick: Ersatzpfanne in die Hand nehmen';
     const c = this.player!.climbs(st), extra: string[] = [];
-    if (mode.touch) { /* dafür gibt es die gelbe Taste */ } else if (c) extra.push(`${key('E')} ${c.label}`); else if (this.nearCabinet()) extra.push(`${key('E')} Zählerschrank und Wechselrichter`);
+    if (mode.touch) { /* dafür gibt es die gelbe Taste */ } else if (c) extra.push(`${key('E')} ${c.label}`); else if (this.nearBoard()) extra.push(`${key('E')} Bauplan öffnen`); else if (this.nearCabinet()) extra.push(`${key('E')} Zählerschrank und Wechselrichter`);
     this.hud.aimAt(s, `${h}${extra.length ? `<div style="margin-top:6px">${extra.join(' &nbsp; ')}</div>` : ''}`);
   }
   private plannedAt(h: RoofHit): boolean { const g = this.game!, sp = g.st.plan.sides[h.side]; if (!sp) return false; const f = roofOf(g.h); return lines(g.h, h.side, sp).some((l) => l.row === h.r && rafters(g.h, h.side, false).some((u) => u > l.u0 && u < l.u1 && Math.floor((u + f.half) / f.cw) === h.c)); }
@@ -472,6 +483,7 @@ export class App {
     const g = this.game!, st = g.st, t = this.target; this.aim(); this.kick = 1; this.hud.closeBag();
     if (this.target?.k === 'lay') { this.layDown(this.target.hit); return; }
     if (this.target?.k === 'spot') { this.useSpot(this.target.s); return; }
+    if (this.target?.k === 'board') { this.planner(); return; }
     if (this.tool === 'flex') { this.startFlex(); return; }
     if (this.tool === 'tile') { this.say(g.spareTile()); return; }
     if (this.tool === 'chalk') {
@@ -529,9 +541,8 @@ export class App {
     for (const t of l) u.append(el('li', '', t));
     s.append(u);
     if (short.length) { s.append(el('p', '', 'Das Gerüst muss über die ganze Traufe reichen. Du musst es nicht abreißen: Bau am Ende ein kurzes Ausgleichsfeld an und setz dort die neuen Teile.')); b.append(btn(extendLabel(side, short), () => { this.say(g.extendScaffold(side)); this.markIssues([]); this.save(); this.closeModal(); }, 'main')); }
-    else if (faults.length) s.append(el('p', '', 'Der Fehler steckt im Bauplan, kein weiteres Teil behebt ihn. Im Bauplan kannst du das Gerüst abräumen und neu planen.'));
-    if (faults.length) b.append(btn('Bauplan öffnen', () => this.planner(), short.length ? '' : 'main'));
-    b.append(btn('Zurück ans Gerüst', () => this.closeModal(), faults.length ? '' : 'main')); s.append(b); this.open(s);
+    else if (faults.length) s.append(el('p', '', `Der Fehler steckt im Bauplan, kein weiteres Teil behebt ihn. An der Bautafel ${BOARD_AT} kannst du das Gerüst abräumen und neu planen.`));
+    b.append(btn('Zurück ans Gerüst', () => this.closeModal(), short.length ? '' : 'main')); s.append(b); this.open(s);
   }
   private markIssues(ps: V3[]): void { this.issueMarks.clear(); for (const p of ps) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), new THREE.MeshBasicMaterial({ color: '#ff4a36', transparent: true, opacity: 0.8, depthTest: false })); m.position.set(...p); m.renderOrder = 8; this.issueMarks.add(m); } }
 
@@ -563,9 +574,9 @@ export class App {
 
   // --- Darstellung ---
   private refresh(): void {
-    const g = this.game!; this.slotCache.clear(); this.pr!.sync(g.st.parts, g.st.lines); this.world!.sync(g.st); this.yard!.sync(g.st); this.spotCache = spots(g.h, g.st); this.countNeed(); this.player!.refresh(g.st); this.drawOverlay(); this.dirty = false;
+    const g = this.game!; this.slotCache.clear(); this.pr!.sync(g.st.parts, g.st.lines); this.world!.sync(g.st); this.yard!.sync(g.st); this.board!.sync(g.st); this.spotCache = spots(g.h, g.st); this.countNeed(); this.player!.refresh(g.st); this.drawOverlay(); this.dirty = false;
     const ph = phaseOf(g.h, g.st);
-    if (ph !== this.lastPhase) { const fwd = PHASES.indexOf(ph) > PHASES.indexOf(this.lastPhase); if (fwd) { this.hud.toast({ plan: 'Aufmaß fertig. Öffne mit B den Bauplan.', geruest: 'Der Plan steht. Jetzt das Gerüst.', haken: 'Weiter mit den Dachhaken.', schienen: 'Alle Haken sitzen. Weiter mit den Schienen.', module: 'Die Unterkonstruktion steht. Jetzt die Module.', elektrik: 'Alle Module liegen. Weiter mit der Elektrik an der Giebelwand.', abbau: 'Die Anlage läuft. Jetzt das Gerüst abbauen.', abnahme: 'Alles fertig. Mit N startest du die Abnahme.', mass: '' }[ph], 'good'); this.setGw(ph); } else if (this.gw === this.lastPhase) this.setGw(ph); this.lastPhase = ph; this.save(); }
+    if (ph !== this.lastPhase) { const fwd = PHASES.indexOf(ph) > PHASES.indexOf(this.lastPhase); if (fwd) { this.hud.toast({ plan: 'Aufmaß fertig. Zeichne jetzt an der Bautafel den Bauplan.', geruest: 'Der Plan steht. Jetzt das Gerüst.', haken: 'Weiter mit den Dachhaken.', schienen: 'Alle Haken sitzen. Weiter mit den Schienen.', module: 'Die Unterkonstruktion steht. Jetzt die Module.', elektrik: 'Alle Module liegen. Weiter mit der Elektrik an der Giebelwand.', abbau: 'Die Anlage läuft. Jetzt das Gerüst abbauen.', abnahme: 'Alles fertig. Mit N startest du die Abnahme.', mass: '' }[ph], 'good'); this.setGw(ph); } else if (this.gw === this.lastPhase) this.setGw(ph); this.lastPhase = ph; this.save(); }
   }
   private countNeed(): void {
     const g = this.game!, st = g.st; this.need.clear(); if (!st.plan.done) return;
@@ -632,10 +643,10 @@ export class App {
     const haul = this.haul(); if (haul) return haul;
     switch (this.gw) {
       case 'mass': return 'Geh ums Haus und klick die roten Messpunkte mit dem Laser-Maßband an.';
-      case 'plan': return `Öffne mit ${key('B')} den Bauplan und lege Module, Haken und Gerüst fest.`;
+      case 'plan': return `Geh zur grün umrandeten Bautafel ${BOARD_AT} und klick sie an. Dort legst du Module, Haken und Gerüst fest.`;
       case 'geruest': {
         const q = st.plan.done && !st.released ? planFaults(g.h, st.plan)[0] : undefined;
-        if (q) return `${q.text}. Das behebst du im Bauplan (${key('B')}).`;
+        if (q) return `${q.text}. Das behebst du im Bauplan an der Bautafel ${BOARD_AT}.`;
         if (tasks(g.h, st, 'geruest').slice(0, -1).every((t) => t.have >= t.need)) return `Alle Teile sitzen. Wähl mit ${key('X')} das Freigabeschild und mach den Kontrollgang.`;
         const i = this.nextTool(), m = i && (i === 'hammer' ? 'ring' : i);
         if (m && !ITEMS[m].tool && g.count(m) < 1) return this.fetch(m);

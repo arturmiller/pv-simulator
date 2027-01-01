@@ -8,7 +8,7 @@ export function btn(text: string, on: () => void, cls = '', disabled = false): H
   const b = el('button', cls); b.textContent = text; b.disabled = disabled; b.type = 'button'; b.onclick = on; return b;
 }
 /** Taste im Hinweistext. Am Handy liegen die meisten Tasten im Menü. */
-const TOUCH_KEY: Record<string, string> = { X: 'Nächstes Teil', E: 'Gelbe Taste', B: '☰', F: '☰', H: '☰', N: '☰', T: '☰' };
+const TOUCH_KEY: Record<string, string> = { X: 'Nächstes Teil', E: 'Gelbe Taste', F: '☰', H: '☰', N: '☰', T: '☰' };
 export const key = (k: string): string => `<span class="key">${(mode.touch && TOUCH_KEY[k]) || k}</span>`;
 export const de = (n: number, d = 2): string => n.toFixed(d).replace('.', ',');
 export const clock = (s: number): string => { const m = Math.floor(s / 60); return `${Math.floor(m / 60) ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` : m}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };

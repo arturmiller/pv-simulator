@@ -6,7 +6,7 @@ export const BACK = '↩\uFE0E';
 
 const WORDS: [RegExp, string][] = [
   // Tastenbuchstaben im Fließtext
-  [/\bmit B\b/g, 'über ☰'], [/\bMit [NZ]\b/g, 'Über ☰'], [/\bN startet\b/g, '☰ startet'], [/\b([Mm])it E\b/g, '$1it der gelben Taste'],
+  [/\bMit [NZ]\b/g, 'Über ☰'], [/\bN startet\b/g, '☰ startet'], [/\b([Mm])it E\b/g, '$1it der gelben Taste'],
   [/ \((?:E|1)\)/g, ''], [/\(H legt sie an\)/g, '(☰ legt sie an)'],
   // Mausrad und Pfeiltasten
   [/, mit Umschalt schneller/g, ', gedrückt halten geht schneller'], [/mit dem Mausrad oder /g, 'mit '], [/Mausrad oder /g, ''], [/ oder Mausrad/g, ''], [/↑/g, '▲'], [/↓/g, '▼'],

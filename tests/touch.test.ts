@@ -9,7 +9,7 @@ describe('Hinweise für Touch', () => {
     expect(touchText('Klick auf den Stapel. Rechtsklick legt zurück')).toBe('Tipp auf den Stapel. ↩\uFE0E legt zurück');
     expect(touchText('Spindel anvisieren, mit dem Mausrad oder ↑ ↓ drehen')).toBe('Spindel anvisieren, mit ▲ ▼ drehen');
     expect(touchText('Traufkante. Mit E steigst du aufs Gerüst ab.')).toBe('Traufkante. Mit der gelben Taste steigst du aufs Gerüst ab.');
-    expect(touchText('Aufmaß fertig. Öffne mit B den Bauplan.')).toBe('Aufmaß fertig. Öffne über ☰ den Bauplan.');
+    expect(touchText('Geh zur Bautafel und klick sie an.')).toBe('Geh zur Bautafel und tipp sie an.');
   });
   it('lässt das Einrastgeräusch stehen', () => { expect(touchText('Klick')).toBe('Klick'); expect(touchText('es hat nicht geklickt')).toBe('es hat nicht geklickt'); });
   it('hinterlässt in den Spielregeln keine Maus- oder Tastenhinweise', () => {

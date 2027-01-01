@@ -38,14 +38,15 @@ npm run build:single   # alles in einer HTML-Datei, dist-single/
 | Rechtsklick | Teil ausbauen oder Schraube lösen |
 | Mausrad, ← →, 1 bis 0 | Inventar aufklappen und wählen, was du dabeihast |
 | X | nächstes nötiges Teil in die Hand nehmen |
-| E | Leiter, Dach, Zählerschrank |
+| E | Leiter, Dach, Bautafel, Zählerschrank |
 | Linksklick im Lager | Teil vom Stapel oder ganze Kiste nehmen |
 | Linksklick am Aufzug | aufstellen, beladen, fahren (gelber Schaltkasten), oben entladen |
 | Rechtsklick auf Stapel, Schlitten, Ladebühne | zurücklegen, ausräumen, wieder aufladen |
 | F | Materialübersicht: was liegt wo |
 | Linksklick mit Dachpfanne | auf die offene Stelle einsetzen, sonst ablegen; mit der Flex dreht sie sich von selbst um |
 | H | Schutzausrüstung |
-| B, P | Bauplan, Planvorschau |
+| Linksklick auf die Bautafel | Bauplan ansehen und zeichnen; die Tafel steht rechts vor dem Haus |
+| P | Planvorschau |
 | T, Z, N | Gewerk wechseln, rückgängig, Abnahme |
 
 ### Auf Handy und Tablet
@@ -59,9 +60,9 @@ npm run build:single   # alles in einer HTML-Datei, dist-single/
 | ↩ | Teil ausbauen, Schraube lösen, Material zurücklegen |
 | Nächstes Teil | nächstes nötiges Teil in die Hand nehmen |
 | Bild des Teils unten | Inventar |
-| Gelbe Taste | Leiter, Dach, Zählerschrank |
+| Gelbe Taste | Leiter, Dach, Bautafel, Zählerschrank |
 | ▲ ▼ | Wasserwaage, Schiene und Schnur einstellen |
-| ☰ | Bauplan, Material, Schutzausrüstung, Gewerk, rückgängig, Abnahme |
+| ☰ | Material, Planvorschau, Schutzausrüstung, Gewerk, rückgängig, Abnahme |
 
 Hinweistexte sind für Maus und Tastatur geschrieben, `src/ui/mode.ts` übersetzt sie für Touch.
 
@@ -79,7 +80,7 @@ Alles Material liegt sichtbar im Lager, in der Menge aus dem Bauplan plus etwas 
 
 ## Aufbau
 
-- `src/sim/`: Spielregeln ohne Grafik. `houses.ts` Häuser, `plan.ts` Bauplan und Stückliste, `slots.ts` Einrastpunkte, `game.ts` Handgriffe, `yard.ts` Lagerplatz und Aufzug, `electric.ts` Strings und Anschluss, `rules.ts` Gerüstfreigabe, Abnahme und Sterne
+- `src/sim/`: Spielregeln ohne Grafik. `houses.ts` Häuser, `plan.ts` Bauplan und Stückliste, `slots.ts` Einrastpunkte, `game.ts` Handgriffe, `yard.ts` Lagerplatz und Aufzug, `board.ts` Bautafel, `electric.ts` Strings und Anschluss, `rules.ts` Gerüstfreigabe, Abnahme und Sterne
 - `src/view/`: Darstellung mit Three.js, Flex-Nahansicht und Geräusche
 - `src/ui/`: Touch-Bedienung, Menü, Bauplan, Materialübersicht, Elektrik, Bericht
 - `tests/`: Tests der Spielregeln
