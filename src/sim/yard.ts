@@ -78,6 +78,8 @@ export const liftShown = (st: State, side: Side): boolean => st.wasReleased && !
 /** Die Leiterbahn liegt zwischen Schlitten und Haus */
 export const TRACK = 0.6;
 export const sledPos = (g: LiftGeo, at: number): V3 => [g.x, g.foot[1] + (g.head[1] - g.foot[1]) * at, g.foot[2] + (g.head[2] - g.foot[2]) * at];
+/** Hier liegt der Schlitten bereit, bis er eingehängt wird */
+export const sledRest = (h: House, g: LiftGeo): V3 => [g.x + 2.3, groundY(h, g.x + 2.3) + 0.14, g.foot[2] + g.s * 0.2];
 /** Mitte der Ladebühne neben dem Aufzugkopf */
 export const topPos = (g: LiftGeo): V3 => [g.x + 2.5, g.deck + 0.08, g.s * (g.outer + 0.55)];
 
@@ -166,6 +168,7 @@ export function topLoad(g: LiftGeo, top: Bag): Placed[] {
 export type SpotKind = 'stock' | 'sled' | 'top' | 'switch' | 'build';
 export interface Spot { key: string; kind: SpotKind; side: Side; item?: Item; n: number; box: Box; up: boolean }
 const moved = (b: Box, p: V3): Box => ({ min: [b.min[0] + p[0], b.min[1] + p[1], b.min[2] + p[2]], max: [b.max[0] + p[0], b.max[1] + p[1], b.max[2] + p[2]] });
+const SLED_BOX: Box = around([0, -0.1, 0], [1.9, 0.2, 0.9]);
 export const switchPos = (h: House, g: LiftGeo, up: boolean): V3 => (up ? [g.x + 1.25, g.deck + 1.05, g.s * (g.outer + 0.1)] : [g.x - 1.25, groundY(h, g.x - 1.25) + 1.0, g.foot[2]]);
 
 export function spots(h: House, st: State): Spot[] {
@@ -177,18 +180,33 @@ export function spots(h: House, st: State): Spot[] {
     if (l.built < LIFT_READY - 1) {
       const up = l.built === 3, [x, y, z] = up ? g.head : g.foot, k = l.built, lo = l.built === 2 ? 1.1 : 0;
       out.push({ key: `build:${side}`, kind: 'build', side, n: k, up, box: up ? around([x, g.deck, z - g.s * 0.35], [0.9, 1.1, 0.5]) : around([x, y - 0.25 + lo, z - g.s * (TRACK + lo * 0.2)], [k === 4 ? 1.8 : 0.8, k === 1 || k === 2 ? 1.2 : 0.5, 0.8]) });
+      // Am Boden nimmt man den Schlitten auch dort, wo er bereitliegt
+      if (k === 4) out.push({ key: `build:${side}:rest`, kind: 'build', side, n: k, up, box: moved(SLED_BOX, sledRest(h, g)) });
       continue;
     }
     for (const up of [false, true]) out.push({ key: `switch:${side}:${up}`, kind: 'switch', side, n: 0, up, box: around(switchPos(h, g, up), [0.3, 0.38, 0.24]) });
     if (l.built < LIFT_READY) continue;
     if (!l.dir) {
       const p = sledPos(g, l.at), up = l.at > 0.5;
-      out.push({ key: `sled:${side}`, kind: 'sled', side, n: 0, up, box: moved(around([0, -0.1, 0], [1.9, 0.2, 0.9]), p) });
+      out.push({ key: `sled:${side}`, kind: 'sled', side, n: 0, up, box: moved(SLED_BOX, p) });
       for (const x of sledLoad(l.load)) out.push({ key: `sled:${side}:${x.item}`, kind: 'sled', side, item: x.item, n: x.n, up, box: moved(x.box, p) });
     }
     const c = topPos(g);
     out.push({ key: `top:${side}`, kind: 'top', side, n: 0, up: true, box: around([c[0], c[1] - 0.1, c[2]], [1.9, 0.12, 0.95]) });
     for (const x of topLoad(g, l.top)) out.push({ key: `top:${side}:${x.item}`, kind: 'top', side, item: x.item, n: x.n, up: true, box: x.box });
+  }
+  return out;
+}
+/** Teile des Aufzugs, mit denen man nichts tun kann. Beim Zielen sagen sie, was sie sind. */
+export interface LiftPart { side: Side; text: string; box: Box }
+export function liftParts(h: House, st: State): LiftPart[] {
+  const out: LiftPart[] = [];
+  for (const side of h.sides) {
+    const g = liftGeo(h, st, side), l = st.site.lifts[side]; if (!g || !liftShown(st, side)) continue;
+    const [x, y, z] = g.foot, gy = y - 0.3, fz = z - g.s * TRACK;
+    out.push({ side, text: 'Motor mit Seilwinde, zieht den Schlitten hoch', box: around(l.built ? [x - 0.66, gy, fz + g.s * 0.1] : [x - 1.9, gy, z], [0.5, 0.4, 0.4]) });
+    if (l.built > 1) out.push({ side, text: 'Leiterbahn, daran fährt der Schlitten hoch', box: { min: [x - 0.32, gy, Math.min(fz, g.head[2] - g.s * TRACK) - 0.05], max: [x + 0.32, l.built > 2 ? g.head[1] : (gy + g.head[1]) / 2, Math.max(fz, g.head[2] - g.s * TRACK) + 0.05] } });
+    if (l.built < LIFT_READY - 1) out.push({ side, text: 'Schlitten, darauf legst du später die Waren', box: moved(SLED_BOX, sledRest(h, g)) });
   }
   return out;
 }
@@ -202,8 +220,8 @@ export function rayBox(o: V3, d: V3, b: Box): number | null {
   }
   return hi >= lo ? lo : null;
 }
-export function pickSpot(l: Spot[], o: V3, d: V3, reach: number): Spot | null {
-  let best: Spot | null = null, bt = reach;
+export function pickSpot<T extends { box: Box }>(l: T[], o: V3, d: V3, reach: number): T | null {
+  let best: T | null = null, bt = reach;
   for (const s of l) { const t = rayBox(o, d, s.box); if (t !== null && t < bt) { bt = t; best = s; } }
   return best;
 }

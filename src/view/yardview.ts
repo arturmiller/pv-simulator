@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { ITEMS } from '../sim/catalog';
 import { groundY, sgn } from '../sim/geometry';
 import type { House, Item, Part, Side, State } from '../sim/types';
-import { delivered, inStock, isEmpty, LIFT_READY, liftGeo, type LiftGeo, liftShown, pile, type Pose, ROW2, sledLoad, sledPos, type Spot, STOCKED, switchPos, topLoad, topPos, TRACK, yardOrigin } from '../sim/yard';
+import { delivered, inStock, isEmpty, LIFT_READY, liftGeo, type LiftGeo, liftShown, pile, type Pose, ROW2, sledLoad, sledPos, sledRest, type Spot, STOCKED, switchPos, topLoad, topPos, TRACK, yardOrigin } from '../sim/yard';
 import { canvasTex, Geo } from './geo';
 import { PartRenderer } from './partmesh';
 
@@ -38,20 +38,29 @@ export class YardView {
   private stock: PartRenderer; private crates = new Crates(); private crateGroup = new THREE.Group();
   private lift = new THREE.Group();
   private sleds: Record<Side, { g: THREE.Group; pr: PartRenderer; crates: THREE.Group; body: THREE.Mesh; rope: THREE.Mesh }>;
-  private mark: THREE.LineSegments; private todo: THREE.LineSegments;
+  private mark: THREE.LineSegments;
+  /** Der nächste Handgriff: grün gefüllter Kasten mit kräftigen Kanten und Schild darüber */
+  private todo = new THREE.Group(); private fill: THREE.Mesh; private bars: THREE.InstancedMesh; private flag: THREE.Sprite; private flags = new Map<string, THREE.CanvasTexture>(); private todoKey = '';
   constructor(private h: House, tile: string) {
     this.stock = new PartRenderer(tile);
+    const print = (big: string, small: string) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.6).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ roughness: 0.8, transparent: true, polygonOffset: true, polygonOffsetFactor: -2, map: canvasTex(640, 240, (c) => { c.fillStyle = '#1d2329'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = 'bold 92px sans-serif'; c.fillText(big, 320, small ? 72 : 120); c.font = 'bold 62px sans-serif'; c.fillText(small, 320, 172); }) })); m.position.y = 0.049; m.receiveShadow = true; return m; };
+    const ready = print('WAREN', 'hier ablegen'), lying = print('SCHLITTEN', '');
     const sled = () => {
       const g = new THREE.Group(), pr = new PartRenderer(tile), crates = new THREE.Group();
       const b = new Geo().box(1.9, 0.05, 0.86, YELLOW, 0, 0.02, 0).box(1.9, 0.09, 0.03, DARK, 0, 0.04, 0.44).box(1.9, 0.09, 0.03, DARK, 0, 0.04, -0.44).box(0.6, 0.1, 0.5, DARK, 0, -0.06, 0);
       const body = new THREE.Mesh(b.build(), vc); body.castShadow = body.receiveShadow = true;
       const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 1, 6), new THREE.MeshStandardMaterial({ color: '#23262a' }));
-      g.add(body, pr.group, crates); g.visible = rope.visible = false; this.group.add(g, rope);
+      g.add(body, pr.group, crates, ready.clone(), lying.clone()); g.visible = rope.visible = false; this.group.add(g, rope);
       return { g, pr, crates, body, rope };
     };
-    this.sleds = { S: sled(), N: sled() };
+    this.sleds = { S: sled(), N: sled() }; for (const k of [3, 4]) this.sleds.N.g.children[k].rotation.y = Math.PI;
     const line = (c: string) => { const l = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)), new THREE.LineBasicMaterial({ color: c, depthTest: false, transparent: true })); l.visible = false; l.renderOrder = 9; this.group.add(l); return l; };
-    this.mark = line('#ffffff'); this.todo = line('#3dff8f');
+    this.mark = line('#ffffff');
+    const green = (opacity: number) => new THREE.MeshBasicMaterial({ color: '#3dff8f', depthTest: false, depthWrite: false, transparent: true, opacity });
+    this.fill = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), green(0.16)); this.bars = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), green(1), 12); this.bars.frustumCulled = false;
+    // Feste Größe auf dem Bildschirm, damit man das Schild auch von weitem liest
+    this.flag = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, depthWrite: false, sizeAttenuation: false, toneMapped: false })); this.flag.center.set(0.5, 0);
+    this.fill.renderOrder = 8; this.bars.renderOrder = 9; this.flag.renderOrder = 10; this.todo.add(this.fill, this.bars, this.flag); this.todo.visible = false; this.group.add(this.todo);
     this.group.add(this.stock.group, this.crateGroup, this.lift);
     for (const s of h.sides) this.ground(s);
   }
@@ -91,7 +100,10 @@ export class YardView {
     const h = this.h, a = liftGeo(h, st, side), l = st.site.lifts[side]; if (!a || !liftShown(st, side)) return false;
     const [x, , z] = a.foot, s = a.s, gy = groundY(h, x), fz = z - s * TRACK, lie = (k: number) => z + s * (0.75 + k * 0.1);
     // Fuß mit Motor
-    if (l.built > 0) g.box(0.9, 0.05, 0.6, DARK, x, gy + 0.03, fz + s * 0.1).box(0.3, 0.26, 0.3, '#2f6fb0', x - 0.62, gy + 0.16, fz + s * 0.1); else g.box(0.9, 0.05, 0.6, DARK, x - 1.9, gy + 0.03, z).box(0.3, 0.26, 0.3, '#2f6fb0', x - 1.9, gy + 0.18, z);
+    const mx = l.built > 0 ? x - 0.66 : x - 1.9, mz = l.built > 0 ? fz + s * 0.1 : z, my = gy + 0.22;
+    g.box(0.9, 0.05, 0.6, DARK, l.built > 0 ? x : mx, gy + 0.03, mz).box(0.46, 0.04, 0.3, DARK, mx, gy + 0.07, mz).tube([mx - 0.22, my, mz], [mx + 0.04, my, mz], 0.1, '#2f6fb0', 16).box(0.1, 0.06, 0.1, '#2f6fb0', mx - 0.08, my + 0.12, mz);
+    for (const d of [-0.2, -0.14, -0.08, -0.02]) g.tube([mx + d - 0.008, my, mz], [mx + d + 0.008, my, mz], 0.118, '#245789', 16);
+    g.tube([mx + 0.06, my, mz], [mx + 0.2, my, mz], 0.075, '#23262a', 14); for (const d of [0.055, 0.205]) g.tube([mx + d - 0.008, my, mz], [mx + d + 0.008, my, mz], 0.125, ALU, 16);
     const lying = (k: number) => { for (const d of [-0.28, 0.28]) g.tube([x - 2.6, gy + 0.05 + k * 0.08, lie(0) + d], [x - 0.8, gy + 0.05 + k * 0.08, lie(0) + d], 0.03, RED); for (let i = 0; i < 5; i++) g.tube([x - 2.5 + i * 0.4, gy + 0.05 + k * 0.08, lie(0) - 0.28], [x - 2.5 + i * 0.4, gy + 0.05 + k * 0.08, lie(0) + 0.28], 0.014, ALU, 6); };
     if (l.built > 1) this.ladder(g, a, -0.06, 0.5); else lying(0);
     if (l.built > 2) this.ladder(g, a, 0.5, 1.04); else lying(1);
@@ -123,7 +135,8 @@ export class YardView {
       any = this.drawLift(st, side, g) || any;
       const a = liftGeo(h, st, side), l = st.site.lifts[side], v = this.sleds[side], on = !!a && liftShown(st, side);
       if (a && on && !isEmpty(l.top)) topLoad(a, l.top).flatMap((x) => x.poses).forEach(put);
-      v.g.visible = v.rope.visible = on && l.built >= LIFT_READY - 1;
+      v.g.children[3].visible = l.built >= LIFT_READY - 1; v.g.children[4].visible = !v.g.children[3].visible;
+      v.g.visible = on; v.rope.visible = on && l.built >= LIFT_READY - 1;
       v.crates.clear(); const rec: Record<string, Part> = {}; let k = 0;
       for (const x of sledLoad(l.load)) for (const p of x.poses) if (p.crate) v.crates.add(this.crates.make(p)); else { const q = asPart(p, k++); rec[q.key] = q; }
       v.pr.sync(rec, {});
@@ -137,14 +150,33 @@ export class YardView {
     for (const side of this.h.sides) {
       const v = this.sleds[side]; if (!v.g.visible) continue;
       const a = liftGeo(this.h, st, side); if (!a) continue;
+      // Noch nicht eingehängt: Der Schlitten liegt neben der Leiterbahn bereit
+      if (st.site.lifts[side].built < LIFT_READY - 1) { v.g.position.set(...sledRest(this.h, a)); v.g.rotation.z = -Math.atan(this.h.slopeX); continue; }
+      v.g.rotation.z = 0;
       const at = new THREE.Vector3(...sledPos(a, st.site.lifts[side].at)), p = at.clone().add(new THREE.Vector3(0, 0, -a.s * 0.43)), e = new THREE.Vector3(a.x, a.deck + 0.8, a.s * (a.outer + 0.12)), d = e.clone().sub(p);
       v.g.position.copy(at); v.rope.position.copy(p).add(e).multiplyScalar(0.5); v.rope.scale.y = d.length(); v.rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
     }
   }
   crate(i: Item): THREE.Mesh { return this.crates.make({ item: i, p: [0, 0, 0], q: [0, 0, 0, 1] }); }
-  highlight(s: Spot | null, todo: Spot[]): void {
-    const set = (l: THREE.LineSegments, x: Spot | null | undefined) => { l.visible = !!x; if (x) { const { min: a, max: b } = x.box; l.position.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2); l.scale.set(b[0] - a[0] + 0.02, b[1] - a[1] + 0.02, b[2] - a[2] + 0.02); } };
-    set(this.mark, s); set(this.todo, todo[0]);
+  private flagTex(text: string): THREE.CanvasTexture {
+    let t = this.flags.get(text); if (t) return t;
+    const m = document.createElement('canvas').getContext('2d')!, font = 'bold 44px sans-serif'; m.font = font; const w = Math.ceil(m.measureText(text).width) + 56;
+    t = canvasTex(w, 104, (c) => { c.fillStyle = '#3dff8f'; c.beginPath(); c.roundRect(0, 0, w, 76, 16); c.fill(); c.beginPath(); c.moveTo(w / 2 - 20, 74); c.lineTo(w / 2 + 20, 74); c.lineTo(w / 2, 104); c.fill(); c.font = font; c.fillStyle = '#10261a'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(text, w / 2, 40); });
+    this.flags.set(text, t); return t;
   }
-  dispose(): void { this.stock.dispose(); this.crates.dispose(); for (const s of Object.values(this.sleds)) s.pr.dispose(); }
+  private showTodo(x: { s: Spot; text: string } | null, aimed: boolean): void {
+    this.todo.visible = !!x && !aimed; if (!x) return;
+    const key = JSON.stringify([x.s.box, x.text]); if (key === this.todoKey) return; this.todoKey = key;
+    const { min, max } = x.s.box, c = [0, 1, 2].map((k) => (min[k] + max[k]) / 2), w = [0, 1, 2].map((k) => max[k] - min[k] + 0.02), M = new THREE.Matrix4(), Q = new THREE.Quaternion(); let n = 0;
+    this.fill.position.set(c[0], c[1], c[2]); this.fill.scale.set(w[0], w[1], w[2]);
+    for (const k of [0, 1, 2]) for (const a of [-0.5, 0.5]) for (const b of [-0.5, 0.5]) { const p = [...c], z = [0.022, 0.022, 0.022], i = (k + 1) % 3, j = (k + 2) % 3; p[i] += a * w[i]; p[j] += b * w[j]; z[k] = w[k]; this.bars.setMatrixAt(n++, M.compose(new THREE.Vector3(...p), Q, new THREE.Vector3(...z))); }
+    this.bars.instanceMatrix.needsUpdate = true;
+    const t = this.flagTex(x.text), img = t.image as HTMLCanvasElement; this.flag.material.map = t; this.flag.material.needsUpdate = true;
+    this.flag.position.set(c[0], max[1] + 0.08, c[2]); this.flag.scale.set((0.09 * img.width) / img.height, 0.09, 1);
+  }
+  highlight(s: Spot | null, todo: { s: Spot; text: string } | null): void {
+    const set = (l: THREE.LineSegments, x: Spot | null | undefined) => { l.visible = !!x; if (x) { const { min: a, max: b } = x.box; l.position.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2); l.scale.set(b[0] - a[0] + 0.02, b[1] - a[1] + 0.02, b[2] - a[2] + 0.02); } };
+    set(this.mark, s); this.showTodo(todo, !!s && s.key === todo?.s.key);
+  }
+  dispose(): void { this.stock.dispose(); for (const t of this.flags.values()) t.dispose(); this.crates.dispose(); for (const s of Object.values(this.sleds)) s.pr.dispose(); }
 }

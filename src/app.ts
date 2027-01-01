@@ -10,7 +10,7 @@ import { planFaults, scaffoldFaults } from './sim/scaffold';
 import { phaseOf, report, screwInRafter, tasks } from './sim/rules';
 import { eDist, hookPos, hookSlot, hooksUnder, parts, pick, planLines, REACH, roofHit, scaffolds, slots, ventSlot, type RoofHit } from './sim/slots';
 import type { Item, LaidTile, Part, Phase, Result, Side, Slot, State, V3 } from './sim/types';
-import { CRATED, isEmpty, LIFT_READY, LIFT_STEPS, liftGeo, liftShown, loadOf, pickSpot, spots, type Spot, UP } from './sim/yard';
+import { CRATED, isEmpty, LIFT_READY, LIFT_STEPS, liftGeo, liftParts, liftShown, loadOf, pickSpot, spots, type Spot, UP } from './sim/yard';
 import { Player } from './player';
 import { saveFile, store, type Settings } from './store';
 import { Hud } from './ui/hud';
@@ -30,7 +30,7 @@ import { YardView } from './view/yardview';
 
 type Target =
   | { k: 'slot'; s: Slot } | { k: 'part'; p: Part } | { k: 'tile'; hit: RoofHit } | { k: 'open'; hit: RoofHit } | { k: 'lay'; hit: RoofHit | null }
-  | { k: 'laid'; t: LaidTile } | { k: 'measure'; m: MeasurePoint } | { k: 'spot'; s: Spot } | { k: 'board' } | null;
+  | { k: 'laid'; t: LaidTile } | { k: 'measure'; m: MeasurePoint } | { k: 'spot'; s: Spot } | { k: 'board' } | { k: 'info'; side: Side; text: string } | null;
 const NEXT: Partial<Record<Phase, Item[]>> = {
   geruest: ['pad', 'spindle', 'level', 'frame', 'ledger', 'diag', 'deck', 'hatch', 'post', 'bolt', 'guard', 'toe', 'holder', 'net', 'sign'],
   schienen: ['rail', 'joiner', 'cord', 'wrench', 'cable', 'pa'], module: ['module', 'plug', 'midc', 'wrench'],
@@ -118,7 +118,7 @@ export class App {
   private touchState(): void {
     const t = this.target, g = this.game!, flex = !!this.flex?.active, c = this.player!.climbs(g.st), adjust = !flex && ((this.tool === 'rail' && g.count('rail') > 0 && t?.k !== 'spot') || (t?.k === 'part' && (this.tool === 'level' || this.tool === 'cord')));
     const use = flex ? 'Flex weglegen' : c ? c.label : this.nearBoard() ? 'Bauplan öffnen' : this.nearCabinet() ? 'Zählerschrank' : this.gw === 'abnahme' ? 'Abnahme' : null;
-    this.touch.update({ primary: flex ? 'Schleifen' : this.actionName(), ready: flex || !!t || ((this.tool === 'flex' || this.tool === 'tile') && !this.game!.st.site.carry), use, adjust, flex });
+    this.touch.update({ primary: flex ? 'Schleifen' : this.actionName(), ready: flex || (!!t && t.k !== 'info') || ((this.tool === 'flex' || this.tool === 'tile') && !this.game!.st.site.carry), use, adjust, flex });
   }
   private actionName(): string {
     const t = this.target, st = this.game!.st; if (this.needsHold()) return 'Halten';
@@ -398,12 +398,13 @@ export class App {
     if (!p.roof && !st.hand) {
       const s = pickSpot(this.spotCache.filter((x) => { const a = x.kind === 'stock' ? null : liftGeo(g.h, st, x.side); return x.up === (!!a && p.pos[1] > a.deck - 0.5); }), o, d, REACH);
       if (s) t = { k: 'spot', s };
+      else if (!t) { const q = pickSpot(liftParts(g.h, st), o, d, REACH); if (q) t = { k: 'info', side: q.side, text: q.text }; }
     }
     if (!p.roof && boardHit(g.h, o, d, REACH) !== null) t = { k: 'board' };
     // Mit einer Pfanne in der Hand legt ein Klick sie ab, wenn es hier sonst nichts zu tun gibt
     if (st.hand && i !== 'flex' && (!t || (t.k === 'slot' && t.s.err))) t = { k: 'lay', hit };
     this.target = t; this.label();
-    this.yard!.highlight(t?.k === 'spot' ? t.s : null, this.spotCache.filter((x) => x.kind === 'build'));
+    this.yard!.highlight(t?.k === 'spot' ? t.s : null, this.todoSpot());
     this.board!.highlight(t?.k === 'board', this.boardDue());
     // Vorschau
     let gh: Slot | null = null;
@@ -442,6 +443,7 @@ export class App {
     else if (t?.k === 'measure') { s = 'hit'; h = `${t.m.label} messen`; }
     else if (t?.k === 'board') { s = 'hit'; h = `Bautafel<small>${st.plan.done ? 'Klick öffnet den Bauplan' : 'Klick: Bauplan zeichnen'}</small>`; }
     else if (t?.k === 'spot') { [s, h] = this.spotLabel(t.s); }
+    else if (t?.k === 'info') h = `${t.text}${st.site.lifts[t.side].built < LIFT_READY ? `<small>Als Nächstes: ${LIFT_STEPS[st.site.lifts[t.side].built]}</small>` : ''}`;
     else if (this.tool === 'flex') { if (st.hand) { s = 'hit'; h = 'Klick: Nase ausschleifen'; } else h = st.laid.length ? 'Ziel auf eine abgelegte Dachpfanne.' : 'Nimm erst eine Dachpfanne heraus.'; }
     else if (this.tool === 'tile') h = 'Klick: Ersatzpfanne in die Hand nehmen';
     const c = this.player!.climbs(st), extra: string[] = [];
@@ -449,6 +451,35 @@ export class App {
     this.hud.aimAt(s, `${h}${extra.length ? `<div style="margin-top:6px">${extra.join(' &nbsp; ')}</div>` : ''}`);
   }
   private plannedAt(h: RoofHit): boolean { const g = this.game!, sp = g.st.plan.sides[h.side]; if (!sp) return false; const f = roofOf(g.h); return lines(g.h, h.side, sp).some((l) => l.row === h.r && rafters(g.h, h.side, false).some((u) => u > l.u0 && u < l.u1 && Math.floor((u + f.half) / f.cw) === h.c)); }
+
+  /** Die Stelle am Aufzug, an der es weitergeht, mit dem Text für das Schild darüber */
+  private todoSpot(): { s: Spot; text: string } | null {
+    const g = this.game!, st = g.st, p = this.player!; if (p.roof) return null;
+    const find = (k: string, text: string) => { const s = this.spotCache.find((x) => x.key === k); return s ? { s, text } : null; };
+    const near = this.side(), up = this.isUp(near), l = st.site.lifts[near], open = (x: Side) => liftShown(st, x) && st.site.lifts[x].built < LIFT_READY;
+    const held = !!st.site.carry || g.count('module') > 0 || g.count('rail') > 0, side = open(near) ? near : held ? undefined : g.h.sides.find(open);
+    if (side) {
+      const n = st.site.lifts[side].built, step = `${n + 1}/${LIFT_READY} `;
+      if (n === LIFT_READY - 1) return st.site.lifts[side].dir ? null : find(`switch:${side}:${this.isUp(side)}`, step + LIFT_STEPS[n]);
+      // Der Aufzugkopf geht nur von oben, also zuerst die Leiter im Gerüst zeigen
+      const k = n === 3 && !this.isUp(side) ? Object.values(st.parts).find((x) => x.item === 'hatch' && x.side === side && Math.abs(x.p[1] + 0.045 - 2 - p.pos[1]) < 0.95) : undefined;
+      // Steht man schon an der Leiter, reicht der Hinweis an der Zielmarke
+      if (k && p.climbs(st)?.ladder) return null;
+      if (k) { const [x, y, z] = k.p; return { s: { key: 'climb', kind: 'build', side, n, up: false, box: { min: [x - 0.7, y - 1.9, z - 0.3], max: [x + 0.7, y - 0.3, z + 0.3] } }, text: `${step}Hier hochsteigen` }; }
+      return find(`build:${side}`, step + LIFT_STEPS[n]);
+    }
+    if (up || !liftShown(st, near) || l.built < LIFT_READY || l.dir) return null;
+    const call = find(`switch:${near}:false`, l.at > 0 ? 'Schlitten holen' : 'Hochschicken');
+    if (held) return l.at > 0 || loadOf(l.load) >= 1 ? call : find(`sled:${near}`, 'Hier ablegen');
+    return l.at > 0 && isEmpty(l.load) && isEmpty(l.top) && this.haul() ? call : null;
+  }
+  /** Nächster Handgriff beim Aufstellen des Aufzugs */
+  private liftStep(side: Side, on = ''): string {
+    const n = this.game!.st.site.lifts[side].built, up = this.player!.roof || this.isUp(side), head = `Aufzug aufstellen${on}, Schritt ${n + 1} von ${LIFT_READY}: ${LIFT_STEPS[n]}. `;
+    if (n === LIFT_READY - 1) return `${head}Klick auf den gelben Schaltkasten am Aufzug.`;
+    if (n === 3) return `${head}${up ? '' : 'Das geht nur von oben: Steig an der grün markierten Stelle im Gerüst die Leiter hoch.'}${up ? 'Klick auf die grün markierte Stelle neben dir.' : ''}`;
+    return `${head}${up ? 'Steig hinunter. ' : ''}Klick auf die grün markierte Stelle.`;
+  }
 
   private spotLabel(s: Spot): ['' | 'hit' | 'err', string] {
     const g = this.game!, st = g.st, l = st.site.lifts[s.side], c = st.site.carry, n = s.item ? ITEMS[s.item].name : '', crate = !!s.item && CRATED.includes(s.item), full = Math.round(loadOf(l.load) * 100);
@@ -485,7 +516,7 @@ export class App {
     if (this.target?.k === 'board') { this.planner(); return; }
     if (this.tool === 'flex') { this.startFlex(); return; }
     if (this.tool === 'tile') { this.say(g.spareTile()); return; }
-    if (!t) { this.sfx.play('no'); return; }
+    if (!t || t.k === 'info') { this.sfx.play('no'); return; }
     if (t.k === 'measure') this.say(g.measure(t.m.key));
     else if (t.k === 'tile') this.say(g.takeTile(t.hit.side, t.hit.c, t.hit.r));
     else if (t.k === 'laid') this.say(g.pickLaid(t.t.id));
@@ -694,7 +725,7 @@ export class App {
     const near = this.side(), has = (s: Side) => { const l = st.site.lifts[s]; return !!l.top[i] || !!l.load[i] || this.spotCache.some((x) => x.kind === 'stock' && x.side === s && x.item === i && x.n > 0); };
     const side = has(near) || st.site.carry ? near : g.h.sides.find(has) ?? near, l = st.site.lifts[side], up = this.player!.roof || this.isUp(side), on = side === near ? '' : ` (${g.h.sideNames[side]})`;
     if (!liftShown(st, side)) return g.whereText(i);
-    if (l.built < LIFT_READY) return l.built === LIFT_READY - 1 ? `Mach die Probefahrt${on}: Klick auf den gelben Schaltkasten am Aufzug.` : `Stell den Aufzug auf${on}. ${LIFT_STEPS[l.built]}: Klick ${l.built === 3 ? 'oben vom Gerüst aus ' : ''}auf die grün umrandete Stelle.`;
+    if (l.built < LIFT_READY) return this.liftStep(side, on);
     const rest = more.filter((x) => !l.load[x]), call = l.dir ? 'Der Schlitten kommt gleich.' : `Hol den Schlitten herunter${on}: Klick auf den gelben Schaltkasten.`;
     if (st.site.carry || (!up && g.count(i) && !crate)) return l.at > 0 ? call : `Leg ${what} auf den Schlitten${on}: Klick darauf.`;
     if (l.top[i]) return `${up ? '' : 'Steig aufs Gerüst. '}${crate ? 'Füll deinen Gürtel' : `Nimm ${what}`} an der Ladebühne neben dem Aufzug${on}.`;
