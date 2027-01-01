@@ -125,7 +125,7 @@ export class App {
     switch (t?.k) {
       case 'slot': return t.s.item === 'sign' ? 'Prüfen' : 'Setzen';
       case 'part': return this.gw === 'abbau' && this.tool === 'hand' ? 'Abbauen' : 'Setzen';
-      case 'tile': return this.tool === 'chalk' ? 'Markieren' : 'Nehmen';
+      case 'tile': return 'Nehmen';
       case 'open': return 'Einsetzen';
       case 'lay': return 'Ablegen';
       case 'laid': return 'Nehmen';
@@ -378,7 +378,6 @@ export class App {
         break;
       }
       case 'flex': t = st.hand ? null : laid(); break;
-      case 'chalk': t = hit && !st.hand ? { k: 'tile', hit } : null; break;
       case 'tile': break;
       case 'level': t = P(pick(parts(st, 'spindle'), o, d, REACH, 1.3)); break;
       case 'hammer': t = S(pick(this.slotsOf('hole'), o, d)); break;
@@ -436,7 +435,7 @@ export class App {
       if (p.item === 'tbolt' || p.item === 'endc' || p.item === 'midc') { const [a, b] = torqueRange(p.item); h += `<small>${de(p.nm ?? 0, 0)} Nm, Soll ${a} bis ${Math.floor(b)} Nm${(p.nm ?? 0) >= a ? ((p.nm ?? 0) > b + 2 ? '. Überdreht, mit Rechtsklick lösen' : '. Fest') : ''}</small>`; }
       if (p.item === 'screw') h += '<small>gedrückt halten bis zum Anschlag</small>';
       if (this.gw === 'abbau' && this.tool === 'hand') h += '<small>Klick: abbauen</small>';
-    } else if (t?.k === 'tile') { s = 'hit'; h = this.tool === 'chalk' ? 'Pfanne markieren' : 'Dachpfanne herausnehmen'; if (this.tool === 'hand' && this.overlay && st.plan.sides[t.hit.side]) { const pl = this.plannedAt(t.hit); if (pl) h += '<small>geplanter Haken</small>'; } }
+    } else if (t?.k === 'tile') { s = 'hit'; h = 'Dachpfanne herausnehmen'; if (this.tool === 'hand' && this.overlay && st.plan.sides[t.hit.side]) { const pl = this.plannedAt(t.hit); if (pl) h += '<small>geplanter Haken</small>'; } }
     else if (t?.k === 'open') { s = 'hit'; const n = g.notch(t.hit.side, t.hit.c, t.hit.r, st.hand!.cut); h = `Pfanne einsetzen<small>${n.need ? (n.done < 0.9 ? `Nase stößt an den Haken, Ausschnitt ${Math.round(n.done * 100)} %` : 'Ausschnitt passt') : ''}</small>`; }
     else if (t?.k === 'lay') { s = ''; h = this.player!.roof && !t.hit ? 'Schau auf die Dachfläche, um die Pfanne abzulegen.' : 'Klick: Pfanne hier ablegen'; }
     else if (t?.k === 'laid') { s = 'hit'; h = this.tool === 'flex' ? 'Pfanne aufnehmen und Nase ausschleifen' : 'Pfanne aufnehmen'; }
@@ -486,10 +485,6 @@ export class App {
     if (this.target?.k === 'board') { this.planner(); return; }
     if (this.tool === 'flex') { this.startFlex(); return; }
     if (this.tool === 'tile') { this.say(g.spareTile()); return; }
-    if (this.tool === 'chalk') {
-      if (t?.k === 'tile') { const k = tileKey(t.hit.side, t.hit.c, t.hit.r); st.tiles[k] = { ...st.tiles[k], mark: !st.tiles[k]?.mark }; g.onChange(); this.sfx.play('tick'); }
-      return;
-    }
     if (!t) { this.sfx.play('no'); return; }
     if (t.k === 'measure') this.say(g.measure(t.m.key));
     else if (t.k === 'tile') this.say(g.takeTile(t.hit.side, t.hit.c, t.hit.r));
@@ -586,7 +581,7 @@ export class App {
   private drawOverlay(): void {
     const g = this.game!, st = g.st; this.ov.clear(); this.ov.visible = this.overlay && !this.menuEl; if (!st.plan.done) return;
     const pts: number[] = [], hp: number[] = [], fine: number[] = [], L = (a: V3, b: V3, t = pts) => t.push(...a, ...b);
-    const mk: number[] = []; for (const [k, t] of Object.entries(st.tiles)) if (t.mark && !t.out) { const [s, c, r] = k.split(':'), f = roofOf(g.h), u = -f.half + (+c + 0.5) * f.cw, v = (+r + 0.5) * f.cl; for (const e of [-1, 1]) L(toWorld(g.h, s as Side, u - 0.07, v - 0.07 * e, 0.12), toWorld(g.h, s as Side, u + 0.07, v + 0.07 * e, 0.12), mk); }
+    const mk: number[] = [];
     // Abgelegte Pfannen umranden, sonst gehen sie auf dem Dach unter
     for (const t of st.laid) if (t.side) { const c = [[-0.16, -0.18], [0.16, -0.18], [0.16, 0.24], [-0.16, 0.24]].map(([a, b]) => toWorld(g.h, t.side!, t.u + a, t.v + b, 0.24)); c.forEach((x, i) => L(x, c[(i + 1) % 4], mk)); }
     for (const side of g.h.sides) {
