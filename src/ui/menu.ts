@@ -17,7 +17,7 @@ const ROWS: [string, string][] = [
   ['Maus', 'umsehen. Klick setzt ein Teil, gedrückt halten schraubt, bohrt oder schleift'],
   ['Rechtsklick', 'Teil ausbauen, Schraube lösen, Material zurücklegen'],
   ['Klick im Lager', 'Teil vom Stapel oder ganze Kiste nehmen. Am Aufzug: beladen, fahren, entladen'],
-  [`Mausrad, ${key('1')} … ${key('0')}`, `Teil oder Werkzeug wählen. Wasserwaage, Schiene und Schnur stellst du mit dem Rad oder ${key('↑')} ${key('↓')} ein`],
+  [`Mausrad, ${key('←')} ${key('→')}, ${key('1')} … ${key('0')}`, `Inventar: wählen, was du dabeihast. Wasserwaage, Schiene und Schnur stellst du mit dem Rad oder ${key('↑')} ${key('↓')} ein`],
   [key('X'), 'nächstes nötiges Teil in die Hand nehmen'],
   [key('E'), 'Leiter, Dach, Zählerschrank'],
   [key('F'), 'Materialübersicht: was liegt wo'],

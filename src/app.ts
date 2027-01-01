@@ -181,7 +181,7 @@ export class App {
     addEventListener('keydown', (e) => {
       if (e.code === 'Escape' && this.modal && this.game) { this.endRain(); this.closeModal(); return; }
       if (!this.playing() || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (['ArrowUp', 'ArrowDown', 'Space', 'Tab'].includes(e.code)) e.preventDefault();
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) e.preventDefault();
       this.keys.add(e.code); if (e.repeat && !e.code.startsWith('Arrow')) return;
       this.key(e.key.toLowerCase(), e.code, e.shiftKey);
     });
@@ -193,7 +193,7 @@ export class App {
   private key(k: string, code: string, shift: boolean): void {
     const g = this.game!;
     if (this.flex?.active) { if (k === 'e' || code === 'Escape' || code.startsWith('Digit')) this.stopFlex(); if (!code.startsWith('Digit')) return; }
-    if (code.startsWith('Digit')) { const n = (+code.slice(5) + 9) % 10, i = BELTS[this.gw][n]; if (i) this.setTool(i); return; }
+    if (code.startsWith('Digit')) { const n = (+code.slice(5) + 9) % 10, i = g.kit(this.gw)[n]; if (i) this.setTool(i); this.hud.openBag(); return; }
     switch (k) {
       case 'e': this.use(); break;
       case 'f': this.open(stockPanel(g, this.gw === 'mass' || this.gw === 'plan' ? 'geruest' : this.gw, () => this.closeModal())); break;
@@ -204,6 +204,8 @@ export class App {
       case 't': { const o: Phase[] = ['geruest', 'haken', 'schienen', 'module', 'elektrik', 'abbau']; this.setGw(o[(o.indexOf(this.gw) + 1) % o.length]); break; }
       case 'z': this.say(g.undo()); break;
       case 'n': this.finish(); break;
+      case 'arrowleft': this.cycle(-1); break;
+      case 'arrowright': this.cycle(1); break;
       case 'arrowup': this.wheel(1, shift, true); break;
       case 'arrowdown': this.wheel(-1, shift, true); break;
       case 'escape': this.pause(); break;
@@ -212,15 +214,20 @@ export class App {
   }
   say(r: Result): void { this.sfx.play(r.sound); if (r.msg) this.hud.toast(r.msg, r.ok ? '' : 'bad'); }
   setTool(i: Item): void { if (this.tool !== i) { if (this.game?.st.hand && (i === 'flex' || this.tool === 'flex')) this.sfx.play('tile'); this.tool = i; this.hold = null; this.vmKey = ''; if (i === 'rail') this.cut = STOCK; } }
-  setGw(p: Phase): void { this.gw = p; if (!BELTS[p].includes(this.tool)) this.setTool(BELTS[p][0]); this.dirty = true; }
+  setGw(p: Phase): void { this.gw = p; if (!BELTS[p].includes(this.tool)) this.setTool(this.game!.kit(p)[0]); this.hud.openBag(); this.dirty = true; }
 
   private wheel(d: number, fast: boolean, adjustOnly = false): void {
     const g = this.game!, t = this.target; if (this.flex?.active) return;
     if (this.tool === 'level' && t?.k === 'part') { g.turnSpindle(t.p, d * (fast ? 0.05 : 0.01)); this.sfx.play('tick'); return; }
-    if (this.tool === 'rail') { this.cut = Math.round(Math.max(0.4, Math.min(STOCK, this.cut + d * (fast ? 0.25 : 0.02))) * 100) / 100; this.dirty = true; return; }
+    if (this.tool === 'rail' && g.count('rail')) { this.cut = Math.round(Math.max(0.4, Math.min(STOCK, this.cut + d * (fast ? 0.25 : 0.02))) * 100) / 100; this.dirty = true; return; }
     if (this.tool === 'cord' && t?.k === 'part') { const r = g.alignLine(t.p.line!, d); if (!r.ok) this.say(r); else this.sfx.play('tick'); return; }
     if (adjustOnly) return;
-    const b = BELTS[this.gw]; this.setTool(b[(b.indexOf(this.tool) - d + b.length) % b.length]);
+    this.cycle(-d);
+  }
+  /** Blättert durch das, was man dabeihat */
+  private cycle(d: number): void {
+    const k = this.game!.kit(this.gw), n = k.indexOf(this.tool);
+    this.setTool(k[n < 0 ? (d > 0 ? 0 : k.length - 1) : (n + d + k.length) % k.length]); this.hud.openBag();
   }
   private nextTool(): Item | undefined {
     const g = this.game!, ph = phaseOf(g.h, g.st);
@@ -386,7 +393,7 @@ export class App {
 
   // --- Handeln ---
   private primaryDown(): void {
-    const g = this.game!, st = g.st, t = this.target; this.aim(); this.kick = 1;
+    const g = this.game!, st = g.st, t = this.target; this.aim(); this.kick = 1; this.hud.closeBag();
     if (this.target?.k === 'lay') { this.layDown(this.target.hit); return; }
     if (this.target?.k === 'spot') { this.useSpot(this.target.s); return; }
     if (this.tool === 'flex') { this.startFlex(); return; }

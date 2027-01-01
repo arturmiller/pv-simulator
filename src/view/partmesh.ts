@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Item, Part, Slot } from '../sim/types';
-import { canvasTex, Geo } from './geo';
+import { canvasTex, Geo, tileGeometry } from './geo';
 
 const GALV = '#b4bbc1', ALU = '#d5dade', STEEL = '#c4cad0', WOOD = '#c79a5e', RED = '#d8402c', BLACK = '#22262b', DARK = '#8b949c', YELLOW = '#f0b429';
 
@@ -34,6 +34,7 @@ function signTex(): THREE.Texture {
 }
 
 export interface PartShape { key: string; mat: THREE.Material; make: () => THREE.BufferGeometry }
+const tileMats = new Map<string, THREE.Material>();
 const r2 = (x: number): number => Math.round(x * 200) / 200;
 
 /** Form eines Teils. Gleiche Schlüssel werden gebündelt gezeichnet. */
@@ -106,6 +107,7 @@ export function shapeOf(p: Slot | Part, tileColor: string): PartShape {
     case 'mc4': return S(`mc4${p.key.slice(-1)}`, (g) => g.tube([0, 0.07, 0], [0, -0.02, 0], 0.009, BLACK).tube([0, 0.012, 0], [0, -0.004, 0], 0.013, p.key.endsWith('+') ? '#d8402c' : '#2b6fd6').tube([0, -0.02, 0], [0, -0.35, 0], 0.005, p.key.endsWith('+') ? '#b3281e' : BLACK));
     case 'label': return S('label', (g) => g.box(0.05, 0.03, 0.004, '#fff8d8', 0, 0, 0.012).box(0.036, 0.004, 0.005, '#444', 0, 0.005, 0.012).box(0.036, 0.004, 0.005, '#444', 0, -0.005, 0.012));
     case 'dc': return S('dc', (g) => g.tube([0.02, 0.17, 0.2], [0.02, 0.17, 0.235], 0.006, BLACK, 6).tube([-0.02, 0.17, 0.2], [-0.02, 0.17, 0.235], 0.006, '#b3281e', 6));
+    case 'tile': { let m = tileMats.get(tileColor); if (!m) tileMats.set(tileColor, (m = new THREE.MeshStandardMaterial({ color: tileColor, roughness: 0.8 }))); return { key: `tile${tileColor}`, mat: m, make: () => tileGeometry(true) }; }
     default: return S('dummy', (g) => g.box(0.05, 0.05, 0.05, '#ff00ff'));
   }
 }
