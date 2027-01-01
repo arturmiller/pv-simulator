@@ -376,7 +376,7 @@ describe('Inventar', () => {
     g.st.belt = { frame: 2, pad: 4, bolt: 0, hook: 3, screw: 5 };
     expect(g.kit('geruest')).toEqual(['level', 'hammer', 'sign', 'pad', 'frame']);
     expect(g.spare('geruest')).toEqual(['hook', 'screw']);
-    expect(g.kit('haken')).toEqual(['hand', 'chalk', 'driver', 'flex', 'hook']);
+    expect(g.kit('haken')).toEqual(['hand', 'driver', 'flex', 'hook']);
     expect(g.spare('haken')).toEqual(['frame', 'pad']);
   });
 });

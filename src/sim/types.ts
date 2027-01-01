@@ -8,7 +8,7 @@ export type Item =
   | 'pad' | 'spindle' | 'level' | 'frame' | 'post' | 'bolt' | 'ledger' | 'diag' | 'deck' | 'hatch'
   | 'guard' | 'toe' | 'hammer' | 'hole' | 'ring' | 'holder' | 'net' | 'sign'
   // Dach
-  | 'chalk' | 'hook' | 'shim' | 'driver' | 'screw' | 'flex' | 'tile'
+  | 'hook' | 'shim' | 'driver' | 'screw' | 'flex' | 'tile'
   // Schienen
   | 'rail' | 'joiner' | 'wrench' | 'tbolt' | 'cord' | 'cable' | 'pa'
   // Module
@@ -65,7 +65,7 @@ export interface Part extends Slot {
   tight?: number; nm?: number; adj?: number; need?: number; shims?: number; gap0?: number; off?: number;
 }
 
-export interface TileState { out?: boolean; cut?: string; lifted?: boolean; leaky?: boolean; vent?: boolean; mark?: boolean }
+export interface TileState { out?: boolean; cut?: string; lifted?: boolean; leaky?: boolean; vent?: boolean }
 export interface HandTile { cut: string; chalk: number | null; stress: number }
 export interface LaidTile extends HandTile { id: number; side: Side | null; u: number; v: number; p: V3 }
 
