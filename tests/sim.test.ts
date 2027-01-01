@@ -10,7 +10,7 @@ import { cells, defaultRails, emptyPlan, goodPlan, moduleCount, planErrors, plan
 import { inspectPv, inspectScaffold, phaseOf, report, tasks } from '../src/sim/rules';
 import { hookSlot, parts, pick, scaffoldOf, slots } from '../src/sim/slots';
 import { scaffoldFaults } from '../src/sim/scaffold';
-import { CRATED, delivered, inStock, LIFT_READY, liftGeo, loadOf, pickSpot, pile, spots, STOCKED, type Spot } from '../src/sim/yard';
+import { CRATED, delivered, inStock, LIFT_READY, liftGeo, liftParts, loadOf, pickSpot, pile, spots, STOCKED, type Spot } from '../src/sim/yard';
 import type { Item, ScaffoldPlan, Side, V3 } from '../src/sim/types';
 
 const built = (id: string, ph: Parameters<typeof autobuild>[1]) => { const g = new Game(newState(id, 'uebung')); autobuild(g, ph); return g; };
@@ -320,6 +320,12 @@ describe('Lager und Aufzug', () => {
     for (let i = 0; i < 5; i++) g.useSpot(at(g, 'build:S'));
     expect(spots(g.h, g.st).some((s) => s.kind === 'sled')).toBe(false);
     ride(g); expect(g.st.site.lifts.S.built).toBe(LIFT_READY); expect(at(g, 'sled:S').up).toBe(true);
+  });
+  it('erklärt Motor, Leiterbahn und den bereitliegenden Schlitten', () => {
+    const g = new Game(newState('garage', 'uebung')); autobuild(g, 'geruest', false); for (const s of slots(g.h, g.st, 'sign')) g.release('S', s);
+    const n = () => liftParts(g.h, g.st).map((x) => x.text.split(/[ ,]/)[0]); expect(n()).toEqual(['Motor', 'Schlitten']);
+    for (let i = 0; i < 4; i++) g.useSpot(at(g, 'build:S')); expect(n()).toEqual(['Motor', 'Leiterbahn', 'Schlitten']);
+    g.useSpot(at(g, 'build:S:rest')); expect(g.st.site.lifts.S.built).toBe(LIFT_READY - 1); expect(n()).toEqual(['Motor', 'Leiterbahn']);
   });
   it('steht ohne gültige Freigabe still und behält die Ladung', () => {
     const g = built('garage', 'geruest'); g.useSpot(at(g, 'stock:S:screw')); g.useSpot(at(g, 'sled:S'));

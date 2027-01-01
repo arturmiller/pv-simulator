@@ -68,7 +68,7 @@ Hinweistexte sind für Maus und Tastatur geschrieben, `src/ui/mode.ts` übersetz
 
 ## Lager und Aufzug
 
-Alles Material liegt sichtbar im Lager, in der Menge aus dem Bauplan plus etwas Reserve. Gerüstteile trägt man von Hand. Dachmaterial kommt nur mit dem Aufzug nach oben: 4 Module, 8 Schienen oder 8 Kisten je Fahrt. Ist etwas aufgebraucht, bringt der Transporter gegen Punktabzug Nachschub.
+Alles Material liegt sichtbar im Lager, in der Menge aus dem Bauplan plus etwas Reserve. Gerüstteile trägt man von Hand. Den Aufzug stellt man in sechs Schritten auf, ein grünes Schild zeigt jeweils die nächste Stelle. Dachmaterial kommt nur mit dem Aufzug nach oben: 4 Module, 8 Schienen oder 8 Kisten je Fahrt. Ist etwas aufgebraucht, bringt der Transporter gegen Punktabzug Nachschub.
 
 ## Veröffentlichen mit GitHub Pages
 
