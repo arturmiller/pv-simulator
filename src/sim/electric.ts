@@ -1,6 +1,7 @@
+import { jointPart, joints } from './cables';
 import type { Game } from './game';
 import { stringOrder } from './plan';
-import { parts, planLines } from './slots';
+import { planLines } from './slots';
 import type { House, Result, Side, State, Wire } from './types';
 
 export const VOC = 38.6, ISC = 14.2;
@@ -14,7 +15,7 @@ export const usedSides = (h: House, st: State): Side[] => h.sides.filter((s) => 
 
 /** Spannung vom Stringanfang bis hinter Verbindung i. Eine offene Verbindung unterbricht den String. */
 export function voltageAt(st: State, side: Side, i: number): number {
-  for (let k = 0; k <= i; k++) { const p = st.parts[`plug:${side}:${k}`]; if (!p || p.bad) return 0; }
+  for (let k = 0; k <= i; k++) { const p = jointPart(st, side, k); if (!p || p.bad) return 0; }
   return (i + 2) * VOC;
 }
 export function stringVoltage(st: State, side: Side): number {
@@ -42,14 +43,16 @@ export function measureString(h: House, st: State, side: Side, what: 'voc' | 'is
     return { label: 'Leerlaufspannung', value: `${de(shown)} V`, good: shown > n * VOC * 0.95, hint: pol === 0 ? 'Der String ist nicht richtig angeschlossen.' : pol < 0 ? 'Negatives Vorzeichen: Plus und Minus sind vertauscht.' : v === 0 ? 'Keine Spannung: Im String ist eine Verbindung offen. Such sie auf dem Dach mit dem Multimeter.' : `Erwartet: ${de(n * VOC)} V bei ${n} Modulen` };
   }
   if (what === 'isc') { const good = v > 0 && pol !== 0; return { label: 'Kurzschlussstrom', value: `${de(good ? ISC * 0.93 : 0)} A`, good, hint: good ? 'Passt zur Einstrahlung' : 'Kein Strom: Der String ist offen.' }; }
-  const laid = planLines(h, st).filter((l) => l.side === side && l.k === 0).every((l) => st.parts[`cable:${l.id}`]);
-  return { label: 'Isolationswiderstand', value: laid ? '> 20 MΩ' : '0,4 MΩ', good: laid, hint: laid ? 'Mindestens 1 MΩ gefordert' : 'Zu niedrig: Kabel liegen ungeschützt auf den Ziegeln.' };
+  const good = v > 0 && pol !== 0;
+  return { label: 'Isolationswiderstand', value: good ? '> 20 MΩ' : '---', good, hint: good ? 'Mindestens 1 MΩ gefordert' : 'Erst muss der ganze String verbunden und angeschlossen sein.' };
 }
 export function measurePe(h: House, st: State): Reading {
   const good = planLines(h, st).every((l) => st.parts[`pa:${l.id}`]);
   return { label: 'Schutzleiter und Potentialausgleich', value: good ? '0,2 Ω' : '> 20 Ω', good, hint: good ? 'Durchgängig' : 'Nicht durchgängig: An einem Schienenstrang fehlt die Erdungsklemme.' };
 }
 
+/** Nach jedem Umstecken muss neu gemessen werden */
+const forget = (st: State, side: string): void => { for (const k of Object.keys(st.el.meas)) if (k.endsWith(`:${side}`)) delete st.el.meas[k]; };
 const shock = (g: Game, msg: string): Result => { g.st.stats.shocks++; g.onChange(); return { ok: false, msg, sound: 'zap' }; };
 
 export const electric = {
@@ -86,16 +89,30 @@ export const electric = {
     e.wires[w] = to; g.onChange();
     return ok(`Ader ${w} auf Klemme ${to}`, 'tick');
   },
+  /** Warum dieses Strangkabel nicht in diese Buchse passt */
+  dcBlock(g: Game, end: string, to: string): string | undefined {
+    const e = g.st.el, side = end[0], pol = end[1], other = e.dc[`${side}${pol === '+' ? '-' : '+'}`];
+    if (!g.st.parts.inverter) return 'Der Wechselrichter hängt noch nicht.';
+    if (!g.st.parts[`dc:${side}:${pol}`]) return 'Dieses Strangkabel steckt noch an keinem Modul.';
+    if (Object.keys(e.dc).some((k) => e.dc[k] === to)) return 'In dieser Buchse steckt schon ein Kabel.';
+    if (to[3] !== pol) return `Das ist das ${pol === '+' ? 'Pluskabel, es gehört in eine Plusbuchse' : 'Minuskabel, es gehört in eine Minusbuchse'}.`;
+    if (other && other[2] !== to[2]) return `Das andere Kabel dieses Strangs steckt in DC${other[2]}. Beide gehören auf dasselbe Paar.`;
+    return Object.entries(e.dc).some(([k, v]) => k[0] !== side && v[2] === to[2]) ? 'Dieses Buchsenpaar gehört schon zum anderen Strang.' : undefined;
+  },
   dc(g: Game, end: string, to: string): Result {
-    const st = g.st, e = st.el, [side, pol] = [end[0], end[1]];
-    if (!st.parts.inverter) return no('Der Wechselrichter hängt noch nicht.');
-    if (!st.parts[`mc4:${side}:${pol}`]) return no('An diesem Leitungsende fehlt noch der Stecker (Crimpzange).');
+    const e = g.st.el, why = electric.dcBlock(g, end, to);
+    if (why) return no(why);
     if (e.dcOn) return shock(g, 'Lichtbogen! Der DC-Trennschalter war noch eingeschaltet.');
-    for (const k of Object.keys(e.dc)) if (e.dc[k] === to) delete e.dc[k];
-    e.dc[end] = to;
-    for (const k of Object.keys(e.meas)) if (k.endsWith(`:${side}`)) delete e.meas[k];
-    g.onChange();
-    return ok(`${pol === '+' ? 'Plus' : 'Minus'} steckt in ${to}`, 'click');
+    g.snap(); e.dc[end] = to; forget(g.st, end[0]); g.onChange();
+    return ok(`${end[1] === '+' ? 'Plus' : 'Minus'} steckt in ${to.replace('-', '−')}`, 'click');
+  },
+  undc(g: Game, end: string): Result {
+    const e = g.st.el;
+    if (!e.dc[end]) return no('Hier steckt kein Kabel.');
+    if (e.dcOn) return shock(g, 'Lichtbogen! Der DC-Trennschalter war noch eingeschaltet.');
+    if (g.st.parts[`label:${end[0]}:${end[1]}`]) return no('Nimm erst das Schild ab.');
+    g.snap(); delete e.dc[end]; forget(g.st, end[0]); g.onChange();
+    return ok('Strangkabel abgezogen', 'click');
   },
   measure(g: Game, side: Side, what: 'voc' | 'isc' | 'riso'): Reading {
     const r = measureString(g.h, g.st, side, what);
@@ -124,4 +141,4 @@ export const electric = {
     return no(!e.acOn ? 'DC ist ein, aber der Wechselrichter sieht kein Netz. Schalte erst die AC-Seite ein.' : 'DC ist ein, aber mindestens ein String liefert keine Spannung.');
   },
 };
-export const plugsBad = (st: State): number => parts(st, 'plug').filter((p) => p.bad).length;
+export const plugsBad = (st: State): number => joints(st).filter((p) => p.bad).length;

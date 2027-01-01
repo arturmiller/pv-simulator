@@ -95,18 +95,16 @@ export function shapeOf(p: Slot | Part, tileColor: string): PartShape {
     case 'rail': return S(`rail${r2(L)}`, (g) => g.box(L, 0.036, 0.034, ALU, 0, 0, 0).box(L - 0.001, 0.012, 0.0345, '#6d757d', 0, 0, 0.0008).box(L - 0.001, 0.0365, 0.008, '#a9b1b8', 0, 0, 0));
     case 'joiner': return S('joiner', (g) => g.box(0.2, 0.05, 0.024, '#7d868e', 0, 0, -0.003).tube([-0.05, -0.028, 0], [-0.05, 0.028, 0], 0.006, BLACK, 6).tube([0.05, -0.028, 0], [0.05, 0.028, 0], 0.006, BLACK, 6));
     case 'tbolt': { const t = (q.nm ?? 0) > 5 ? 1 : 0; return S(`tbolt${t}`, (g) => g.tube([0, -0.055 + t * 0.006, -0.005], [0, -0.02, -0.005], 0.006, STEEL, 6).tube([0, -0.036 + t * 0.006, -0.005], [0, -0.026 + t * 0.006, -0.005], 0.013, '#eef1f4', 6)); }
-    case 'cable': return S(`cable${r2(L)}`, (g) => { g.tube([-L / 2, 0, 0], [L / 2, 0, 0], 0.0045, BLACK, 5).tube([-L / 2, 0.012, 0], [L / 2, 0.012, 0], 0.0045, '#b3281e', 5); for (let x = -L / 2 + 0.2; x < L / 2; x += 0.6) g.box(0.012, 0.035, 0.018, '#111', x, 0, 0); return g; });
+    // Kabelrolle mit zwei Steckern. Verlegte Kabel zeichnet CableView.
+    case 'cable': case 'dc': return S(p.item, (g) => { const r = p.item === 'dc' ? 0.1 : 0.07; for (let i = 0; i < 4; i++) g.torus(r - (i % 2) * 0.008, 0.006, BLACK, 0, 0, (i - 1.5) * 0.011); return g.tube([r, 0, 0.02], [r + 0.015, -r - 0.02, 0.02], 0.0055, BLACK, 6).tube([r + 0.015, -r - 0.02, 0.02], [r + 0.015, -r - 0.09, 0.02], 0.0115, BLACK).tube([r + 0.015, -r - 0.04, 0.02], [r + 0.015, -r - 0.055, 0.02], 0.0145, RED).tube([-r, 0, 0.02], [-r - 0.015, -r - 0.02, 0.02], 0.0055, BLACK, 6).tube([-r - 0.015, -r - 0.02, 0.02], [-r - 0.015, -r - 0.09, 0.02], 0.0115, BLACK).tube([-r - 0.015, -r - 0.04, 0.02], [-r - 0.015, -r - 0.055, 0.02], 0.0145, '#2b6fd6'); });
     case 'pa': return S('pa', (g) => g.box(0.03, 0.05, 0.02, STEEL, 0, 0, 0.02).tube([0, -0.03, 0.02], [-0.03, -0.12, -0.03], 0.005, '#7dbb2d', 6).tube([0, -0.05, 0.012], [-0.012, -0.08, -0.008], 0.0055, YELLOW, 6));
     case 'module': return { key: 'module', mat: moduleMat, make: moduleGeo };
-    case 'plug': { const b = q.bad ? 0.012 : 0; return S(`plug${b}`, (g) => g.tube([-0.06, 0, 0], [-b, 0, 0], 0.009, BLACK).tube([b, 0, 0], [0.06, 0, 0], 0.011, BLACK).tube([-0.013 - b, 0, 0], [-0.005 - b, 0, 0], 0.0125, '#2b6fd6')); }
     case 'endc': case 'midc': return S(p.item, (g) => { if (p.item === 'midc') g.box(0.045, 0.06, 0.006, ALU, 0, 0, 0.004); else g.box(0.03, 0.06, 0.006, ALU, 0, 0, 0.004).box(0.014, 0.06, 0.036, ALU, (p.key.endsWith('L') ? -1 : 1) * 0.012, 0, -0.014); return g.tube([0, 0, 0.004], [0, 0, 0.014], 0.008, '#e9edf0', 6); });
     case 'vent': return S(`vent${tileColor}`, (g) => g.box(0.31, 0.41, 0.014, tileColor, 0, 0.2, 0.07, [-0.1, 0, 0]).tube([0, 0.22, 0.06], [0, 0.17, 0.2], 0.06, tileColor, 14).tube([0, 0.17, 0.2], [0, 0.165, 0.215], 0.075, tileColor, 14));
     case 'bracket': return S('bracket', (g) => g.box(0.44, 0.07, 0.02, STEEL, 0, 0.12, 0.01).box(0.05, 0.4, 0.015, STEEL, -0.15, 0, 0.008).box(0.05, 0.4, 0.015, STEEL, 0.15, 0, 0.008));
-    case 'inverter': return S('inverter', (g) => g.box(0.46, 0.56, 0.19, '#eef0f2', 0, 0, 0.1).box(0.46, 0.13, 0.192, '#353c44', 0, -0.215, 0.1).box(0.16, 0.08, 0.01, '#0f1720', 0, 0.12, 0.196).box(0.02, 0.02, 0.01, '#37d67a', 0.13, 0.12, 0.196).box(0.05, 0.05, 0.03, '#c0392b', -0.15, -0.2, 0.2));
+    case 'inverter': return S('inverter', (g) => g.box(0.46, 0.56, 0.19, '#eef0f2', 0, 0, 0.1).box(0.46, 0.13, 0.192, '#353c44', 0, -0.215, 0.1).box(0.16, 0.08, 0.01, '#0f1720', 0, 0.12, 0.196).box(0.02, 0.02, 0.01, '#37d67a', 0.13, 0.12, 0.196).box(0.05, 0.05, 0.03, '#c0392b', -0.15, -0.08, 0.2));
     case 'battery': return S('battery', (g) => g.box(0.62, 1.05, 0.24, '#eef0f2', 0, 0, 0).box(0.62, 0.05, 0.245, '#353c44', 0, 0.2, 0).box(0.02, 0.3, 0.01, '#37d67a', 0.24, -0.1, 0.122));
-    case 'mc4': return S(`mc4${p.key.slice(-1)}`, (g) => g.tube([0, 0.07, 0], [0, -0.02, 0], 0.009, BLACK).tube([0, 0.012, 0], [0, -0.004, 0], 0.013, p.key.endsWith('+') ? '#d8402c' : '#2b6fd6').tube([0, -0.02, 0], [0, -0.35, 0], 0.005, p.key.endsWith('+') ? '#b3281e' : BLACK));
     case 'label': return S('label', (g) => g.box(0.05, 0.03, 0.004, '#fff8d8', 0, 0, 0.012).box(0.036, 0.004, 0.005, '#444', 0, 0.005, 0.012).box(0.036, 0.004, 0.005, '#444', 0, -0.005, 0.012));
-    case 'dc': return S('dc', (g) => g.tube([0.02, 0.17, 0.2], [0.02, 0.17, 0.235], 0.006, BLACK, 6).tube([-0.02, 0.17, 0.2], [-0.02, 0.17, 0.235], 0.006, '#b3281e', 6));
     case 'tile': { let m = tileMats.get(tileColor); if (!m) tileMats.set(tileColor, (m = new THREE.MeshStandardMaterial({ color: tileColor, roughness: 0.8 }))); return { key: `tile${tileColor}`, mat: m, make: () => tileGeometry(true) }; }
     default: return S('dummy', (g) => g.box(0.05, 0.05, 0.05, '#ff00ff'));
   }
@@ -118,6 +116,7 @@ function moduleGeo(): THREE.BufferGeometry {
   return g;
 }
 
+const WIRED: Item[] = ['plug', 'cable', 'dc'];
 /** Bündelt alle verbauten Teile gleicher Form in je einem InstancedMesh */
 export class PartRenderer {
   readonly group = new THREE.Group();
@@ -138,7 +137,7 @@ export class PartRenderer {
   }
   sync(parts: Record<string, Part>, lineDev: Record<string, number>): void {
     const by = new Map<string, Part[]>();
-    for (const p of Object.values(parts)) { const k = shapeOf(p, this.tileColor).key; const a = by.get(k); if (a) a.push(p); else by.set(k, [p]); }
+    for (const p of Object.values(parts)) { if (WIRED.includes(p.item)) continue; const k = shapeOf(p, this.tileColor).key; const a = by.get(k); if (a) a.push(p); else by.set(k, [p]); }
     for (const [k, v] of this.pools) if (!by.has(k)) v.mesh.count = 0;
     const m = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1), q = new THREE.Quaternion(), pos = new THREE.Vector3();
     for (const [k, list] of by) {
@@ -168,4 +167,4 @@ export class PartRenderer {
   }
   dispose(): void { for (const p of this.pools.values()) p.mesh.dispose(); for (const g of this.geos.values()) g.dispose(); }
 }
-export const itemGeo = (i: Item): Slot => ({ key: i === 'mc4' ? 'mc4:S:+' : i, item: i, p: [0, 0, 0], q: [0, 0, 0, 1], a: [0, 0, 0], b: [0, 0, 0], r: 1, len: i === 'rail' ? 1.2 : i === 'holder' ? 0.9 : 0.73 });
+export const itemGeo = (i: Item): Slot => ({ key: i, item: i, p: [0, 0, 0], q: [0, 0, 0, 1], a: [0, 0, 0], b: [0, 0, 0], r: 1, len: i === 'rail' ? 1.2 : i === 'holder' ? 0.9 : 0.73 });

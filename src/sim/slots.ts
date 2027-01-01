@@ -1,5 +1,6 @@
 import { add, armLocal, colAt, colCenter, endQ, fromWorld, gableQ, groundY, hasTile, rafters, rayToSegment, roofOf, roofQ, sgn, sideQ, tileKey, toWorld } from './geometry';
-import { cells, lines, stringOrder, STOCK, type Line } from './plan';
+import { dcSlots, jointSlots, moduleErr, rows } from './cables';
+import { cells, lines, STOCK, type Line } from './plan';
 import { anchorAxes, FRAME_H, FRAME_W, HATCH_MIN, PAD_H, scaffoldOf, type Scaffold } from './scaffold';
 import type { House, Item, Part, Side, Slot, State, V3 } from './types';
 
@@ -127,10 +128,17 @@ export function eDist(h: House, st: State): { inv: V3; cab: V3; bat: V3 } {
   return { inv: [x, g + 1.55, 0.55], cab: [x, g + 1.45, -0.75], bat: [x + 0.2, g + 0.55, 1.55] };
 }
 
-/** Wo das Plus- oder Minus-Ende der DC-Leitung unter dem Wechselrichter hängt */
+/** Wo das lose Ende eines Strangkabels unter dem Wechselrichter hängt */
 export function cableEnd(h: House, st: State, side: Side, pol: '+' | '-'): V3 {
   const e = eDist(h, st).inv;
   return [e[0] + 0.06, e[1] - 0.5, e[2] + (pol === '+' ? 0.2 : 0.1) - (side === 'N' ? 0.22 : 0)];
+}
+
+/** DC-Buchsen vorn an der Unterkante des Wechselrichters, je Strang ein Paar */
+export const portsOf = (h: House, st: State): string[] => h.sides.filter((s) => st.plan.sides[s]).flatMap((_, i) => [`DC${i + 1}+`, `DC${i + 1}-`]);
+export function portPos(h: House, st: State, port: string): V3 {
+  const e = eDist(h, st).inv, k = (Number(port[2]) - 1) * 2 + (port[3] === '-' ? 1 : 0);
+  return [e[0] + 0.245, e[1] - 0.27, e[2] + 0.16 - k * 0.1];
 }
 
 function pvSlots(h: House, st: State, item: Item, cut: number): Slot[] {
@@ -168,28 +176,17 @@ function pvSlots(h: House, st: State, item: Item, cut: number): Slot[] {
       const w = rp(side, railRange(p)[1], l.v, N_RAIL);
       put({ key: `joiner:${l.id}:${i}`, item, p: w, q, a: w, b: w, r: 0.25, side, line: l.id });
     });
-    if (item === 'cable' || item === 'pa') for (const l of ls) {
-      if (item === 'cable' && l.k !== 0) continue;
-      const err = !railCovered(h, st, l, l.u0, l.u1) ? 'Der Schienenstrang ist noch nicht vollständig.' : undefined;
+    if (item === 'pa') for (const l of ls) {
       const a = rp(side, l.u0 + 0.05, l.v, N_RAIL);
-      if (item === 'pa') put({ key: `pa:${l.id}`, item, p: a, q, a, b: a, r: 0.3, side, line: l.id, err });
-      else put({ key: `cable:${l.id}`, item, p: rp(side, (l.u0 + l.u1) / 2, l.v + 0.035, N_RAIL), q, a, b: rp(side, l.u1 - 0.05, l.v, N_RAIL), r: 0.3, len: l.u1 - l.u0, side, line: l.id, err });
+      put({ key: `pa:${l.id}`, item, p: a, q, a, b: a, r: 0.3, side, line: l.id, err: !railCovered(h, st, l, l.u0, l.u1) ? 'Der Schienenstrang ist noch nicht vollständig.' : undefined });
     }
+    const all = item === 'module' ? rows(h, st) : [];
     if (item === 'module') for (const c of cells(sp)) {
       const ok = ls.filter((l) => l.r === c.r && l.c0 <= c.c && l.c1 >= c.c).every((l) => railCovered(h, st, l, c.u0, c.u1));
       const um = (c.u0 + c.u1) / 2;
-      put({ key: `module:${side}:${c.r}.${c.c}`, item, p: rp(side, um, (c.v0 + c.v1) / 2, N_MODULE), q, a: rp(side, um, c.v0 + 0.3, N_MODULE), b: rp(side, um, c.v1 - 0.3, N_MODULE), r: 0.6, side, err: ok ? undefined : 'Hier fehlen noch Schienen.' });
+      put({ key: `module:${side}:${c.r}.${c.c}`, item, p: rp(side, um, (c.v0 + c.v1) / 2, N_MODULE), q, a: rp(side, um, c.v0 + 0.3, N_MODULE), b: rp(side, um, c.v1 - 0.3, N_MODULE), r: 0.6, side, err: ok ? moduleErr(h, st, side, c.r, c.c, all) : 'Hier fehlen noch Schienen.' });
     }
-    if (item === 'plug') {
-      const o = stringOrder(sp);
-      for (let i = 0; i + 1 < o.length; i++) {
-        const a = o[i], b = o[i + 1];
-        const both = has(st, `module:${side}:${a.r}.${a.c}`) && has(st, `module:${side}:${b.r}.${b.c}`);
-        const u = a.r === b.r ? (a.u0 + a.u1 + b.u0 + b.u1) / 4 : (a.u0 + a.u1) / 2, v = a.r === b.r ? a.v0 + 0.9 : a.v1 + 0.01;
-        const p = rp(side, u, v, N_MODULE + 0.03);
-        put({ key: `plug:${side}:${i}`, item, p, q, a: p, b: p, r: 0.3, side, h: i, err: both ? undefined : 'Hier fehlt noch ein Modul.' });
-      }
-    }
+    if (item === 'plug' || item === 'cable') jointSlots(h, st, side, item).forEach(put);
     if (item === 'endc' || item === 'midc') for (const l of ls) {
       const mod = (c: number) => has(st, `module:${side}:${l.r}.${c}`);
       const at = (key: string, u: number, ok: boolean) => { const p = rp(side, u, l.v, N_MODULE + 0.02); put({ key, item, p, q, a: p, b: p, r: 0.18, side, line: l.id, err: ok ? undefined : 'Hier fehlt noch ein Modul.' }); };
@@ -197,12 +194,12 @@ function pvSlots(h: House, st: State, item: Item, cut: number): Slot[] {
         const covered = (u: number) => railsOf(st, l.id).some((r) => railRange(r)[0] <= u + 0.01 && railRange(r)[1] >= u - 0.01);
         if (covered(l.u0 + 0.07)) at(`endc:${l.id}:L`, l.u0 + 0.07, mod(l.c0));
         if (covered(l.u1 - 0.07)) at(`endc:${l.id}:R`, l.u1 - 0.07, mod(l.c1));
-      } else for (let c = l.c0; c < l.c1; c++) at(`midc:${l.id}:${c}`, sp.u0 + (c + 1) * 1.154 - 0.01, mod(c) && mod(c + 1));
+      } else for (let c = l.c0; c < l.c1; c++) at(`midc:${l.id}:${c}`, sp.u0 + (c + 1) * 1.154 - 0.01, mod(c) || mod(c + 1));
     }
-    if (item === 'dc') { const v = st.parts[`vent:${side}`]; if (v) put({ key: `dc:${side}`, item, p: v.p, q: v.q, a: v.a, b: v.b, r: 0.3, side }); }
-    if (item === 'mc4' || item === 'label') (['+', '-'] as const).forEach((pol) => {
-      const p = cableEnd(h, st, side, pol); if (item === 'label') p[1] -= 0.12;
-      put({ key: `${item}:${side}:${pol}`, item, p, q: gableQ(), a: p, b: p, r: 0.09, side, err: has(st, `dc:${side}`) ? undefined : 'Hier kommt noch keine DC-Leitung an.' });
+    if (item === 'dc') dcSlots(h, st, side).forEach(put);
+    if (item === 'label') (['+', '-'] as const).forEach((pol) => {
+      const port = st.el.dc[`${side}${pol}`], p = port ? portPos(h, st, port) : cableEnd(h, st, side, pol); p[1] -= port ? 0.1 : 0.12;
+      put({ key: `label:${side}:${pol}`, item, p, q: gableQ(), a: p, b: p, r: 0.09, side, err: port ? undefined : 'Erst das Strangkabel am Wechselrichter anschließen.' });
     });
   }
   const e = eDist(h, st), at = (key: string, p: V3, r: number, err?: string | false) => put({ key, item, p, q: gableQ(), a: p, b: p, r, err: err || undefined });

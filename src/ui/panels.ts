@@ -23,7 +23,7 @@ export function stockPanel(g: Game, gw: Phase, close: () => void): HTMLElement {
 }
 
 export function electricPanel(g: Game, say: (r: Result) => void, close: () => void): HTMLElement {
-  const root = el('div', 'sheet'); let wire: Wire | null = null, end: string | null = null, read: Reading | null = null;
+  const root = el('div', 'sheet'); let wire: Wire | null = null, read: Reading | null = null;
   const act = (r: Result) => { say(r); draw(); };
   const draw = () => {
     const st = g.st, e = st.el, us = usedSides(g.h, st), y = root.scrollTop; root.innerHTML = '';
@@ -37,9 +37,8 @@ export function electricPanel(g: Game, say: (r: Result) => void, close: () => vo
     a.append(el('p', 'mute', 'Ader des Wechselrichters wählen, dann Klemme anklicken.'));
     const w = el('div', 'term'); for (const k of WIRES) { const used = e.wires[k], b = btn(k, () => { wire = wire === k ? null : k; draw(); }, wire === k ? 'sel' : ''); b.style.borderColor = WIRE_COLOR[k]; b.style.boxShadow = `inset 0 -6px ${WIRE_COLOR[k]}`; b.title = WIRE_NAME[k]; b.setAttribute('aria-label', `Ader ${WIRE_NAME[k]}${used ? `, auf Klemme ${used}` : ''}`); b.textContent = WIRE_NAME[k]; b.style.fontSize = '13px'; w.append(b); } a.append(w);
     const tt = el('div', 'term'); for (const k of WIRES) { const on = WIRES.find((x) => e.wires[x] === k), b = btn(on ? `${k} ●` : k, () => { if (!wire) { say({ ok: false, msg: 'Wähle erst eine Ader.', sound: 'no' }); return; } const r = electric.wire(g, wire, k); wire = null; act(r); }); if (on) b.style.background = WIRE_COLOR[on]; tt.append(b); } a.append(tt); grid.append(a);
-    const d = el('div', 'box', `<h3>Wechselrichter (DC)</h3><p class="mute">${st.parts.inverter ? 'Leitungsende wählen, dann Buchse anklicken.' : 'Der Wechselrichter hängt noch nicht an der Wand.'}</p>`);
-    const ends = el('div', 'dc'); for (const s of us) for (const p of ['+', '-']) { const k = `${s}${p}`, lab = !!st.parts[`label:${s}:${p}`]; ends.append(btn(`${lab ? `${g.h.sideNames[s]} ${p === '+' ? 'Plus' : 'Minus'}` : 'Leitung ohne Schild'}${e.dc[k] ? ` in ${e.dc[k]}` : ''}`, () => { end = end === k ? null : k; draw(); }, end === k ? 'sel main' : '')); } d.append(ends);
-    const so = el('div', 'dc'); for (const k of us.length > 1 ? ['DC1+', 'DC1-', 'DC2+', 'DC2-'] : ['DC1+', 'DC1-']) { const on = Object.keys(e.dc).find((x) => e.dc[x] === k); so.append(btn(`Buchse ${k.replace('-', '−')}${on ? ' ●' : ''}`, () => { if (!end) { say({ ok: false, msg: 'Wähle erst ein Leitungsende.', sound: 'no' }); return; } const r = electric.dc(g, end, k); end = null; act(r); })); } d.append(so);
+    const d = el('div', 'box', `<h3>Wechselrichter (DC)</h3><p class="mute">${st.parts.inverter ? 'Die Strangkabel steckst du direkt unten am Wechselrichter in die Buchsen.' : 'Der Wechselrichter hängt noch nicht an der Wand.'}</p>`);
+    for (const s of us) for (const p of ['+', '-']) { const on = e.dc[`${s}${p}`]; d.append(el('div', 'sw', `<span><span class="led ${on ? 'g' : ''}"></span>${us.length > 1 ? `${g.h.sideNames[s]} ` : ''}${p === '+' ? 'Plus' : 'Minus'}</span><span>${on ? `steckt in ${on.replace('-', '−')}` : 'nicht angeschlossen'}</span>`)); }
     d.append(row(`<span class="led ${e.dcOn ? 'g' : ''}"></span>DC-Trennschalter ${e.dcOn ? 'ein' : 'aus'}`, btn(e.dcOn ? 'Ausschalten' : 'Einschalten', () => act(electric.dcSwitch(g)))), row(`<span class="led ${st.power ? 'g' : e.dcOn ? 'r' : ''}"></span>${st.power ? `Einspeisung ${de(parts440(g) * 0.93, 2)} kW` : 'Keine Einspeisung'}`, el('span'))); grid.append(d);
     const m = el('div', 'box', '<h3>Messgerät</h3>'); m.append(el('div', 'read', read ? `${read.value}<small>${read.label}. ${read.hint ?? ''}</small>` : '---<small>Messung wählen</small>'));
     for (const s of us) { m.append(el('p', 'mute', `<br>${g.h.sideNames[s]}${polarity(st, s) ? '' : ' (nicht angeschlossen)'}`)); const b = el('div', 'tabs'); for (const [k, t] of [['voc', 'Leerlaufspannung'], ['isc', 'Kurzschlussstrom'], ['riso', 'Isolation']] as const) b.append(btn(`${e.meas[`${k}:${s}`] ? '✓ ' : ''}${t}`, () => { read = electric.measure(g, s, k); draw(); })); m.append(b); }

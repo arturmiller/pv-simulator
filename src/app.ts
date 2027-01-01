@@ -2,13 +2,14 @@ import * as THREE from 'three';
 import { BELTS, ITEMS, PHASE_NAME, PHASES, SCAFFOLD, USES } from './sim/catalog';
 import { autobuild } from './sim/auto';
 import { atBoard, BOARD_AT, boardHit } from './sim/board';
-import { usedSides, voltageAt } from './sim/electric';
+import { clampTight, dcSlots, dcWallPath, endLead, join, joints, type Lead, leadErr, moduleStep, openLeads, type Pol, type Step } from './sim/cables';
+import { electric, usedSides, voltageAt } from './sim/electric';
 import { Game, hookGap, measurePoints, newState, spindleOk, torqueRange, type MeasurePoint } from './sim/game';
 import { colAt, dist, fromWorld, groundY, rafters, roofOf, tileKey, toWorld } from './sim/geometry';
 import { billOfMaterials, cells, hookFits, lines, STOCK } from './sim/plan';
 import { planFaults, scaffoldFaults } from './sim/scaffold';
 import { phaseOf, report, screwInRafter, tasks } from './sim/rules';
-import { eDist, hookPos, hookSlot, hooksUnder, parts, pick, planLines, REACH, roofHit, scaffolds, slots, ventSlot, type RoofHit } from './sim/slots';
+import { cableEnd, eDist, hookPos, hookSlot, hooksUnder, parts, pick, planLines, portPos, portsOf, REACH, roofHit, scaffolds, slots, ventSlot, type RoofHit } from './sim/slots';
 import type { Item, LaidTile, Part, Phase, Result, Side, Slot, State, V3 } from './sim/types';
 import { CRATED, isEmpty, LIFT_READY, LIFT_STEPS, liftGeo, liftParts, liftShown, loadOf, pickSpot, spots, type Spot, UP } from './sim/yard';
 import { Player } from './player';
@@ -26,19 +27,22 @@ import { PartRenderer, itemGeo, shapeOf } from './view/partmesh';
 import { toolGeo } from './view/tools';
 import { World } from './view/world';
 import { BoardView } from './view/boardview';
+import { CableView } from './view/cableview';
 import { YardView } from './view/yardview';
 
 type Target =
   | { k: 'slot'; s: Slot } | { k: 'part'; p: Part } | { k: 'tile'; hit: RoofHit } | { k: 'open'; hit: RoofHit } | { k: 'lay'; hit: RoofHit | null }
-  | { k: 'laid'; t: LaidTile } | { k: 'measure'; m: MeasurePoint } | { k: 'spot'; s: Spot } | { k: 'board' } | { k: 'info'; side: Side; text: string } | null;
+  | { k: 'laid'; t: LaidTile } | { k: 'measure'; m: MeasurePoint } | { k: 'spot'; s: Spot } | { k: 'board' } | { k: 'cab'; p: V3; text: string; err?: string; end?: boolean; run: () => void } | { k: 'info'; side: Side; text: string } | null;
+/** Werkzeuge, mit denen man Kabel anfasst */
+const WIRING: Item[] = ['plug', 'cable', 'dc'];
 const NEXT: Partial<Record<Phase, Item[]>> = {
   geruest: ['pad', 'spindle', 'level', 'frame', 'ledger', 'diag', 'deck', 'hatch', 'post', 'bolt', 'guard', 'toe', 'holder', 'net', 'sign'],
-  schienen: ['rail', 'joiner', 'cord', 'wrench', 'cable', 'pa'], module: ['module', 'plug', 'midc', 'wrench'],
-  elektrik: ['vent', 'dc', 'bracket', 'inverter', 'crimp', 'label'],
+  schienen: ['rail', 'joiner', 'cord', 'wrench', 'pa'],
+  elektrik: ['vent', 'dc', 'bracket', 'inverter', 'plug', 'label'],
 };
 
 /** Dachmaterial je Bauabschnitt, das vor dem Aufstieg oben sein sollte */
-const HAUL: Partial<Record<Phase, Item[]>> = { haken: ['hook', 'shim', 'screw', 'tile'], schienen: ['rail', 'joiner', 'tbolt', 'cable', 'pa'], module: ['module', 'endc', 'midc'], elektrik: ['vent', 'dc'] };
+const HAUL: Partial<Record<Phase, Item[]>> = { haken: ['hook', 'shim', 'screw', 'tile'], schienen: ['rail', 'joiner', 'tbolt', 'pa'], module: ['module', 'endc', 'midc', 'cable'], elektrik: ['vent', 'dc'] };
 
 export class App {
   private renderer: THREE.WebGLRenderer;
@@ -47,7 +51,10 @@ export class App {
   private hud = new Hud();
   readonly sfx = new Sfx();
   settings: Settings = store.settings();
-  game: Game | null = null; world: World | null = null; player: Player | null = null; private pr: PartRenderer | null = null; private yard: YardView | null = null; private board: BoardView | null = null;
+  game: Game | null = null; world: World | null = null; player: Player | null = null; private pr: PartRenderer | null = null; private yard: YardView | null = null; private board: BoardView | null = null; private cables: CableView | null = null;
+  /** Das Kabel in der Hand: eines der Modulkabel oder das freie Ende eines Strangkabels */
+  private cab: { k: 'lead'; l: Lead } | { k: 'end'; side: Side; pol: Pol } | null = null;
+  private step: Step | null = null; private followed: Item | null | undefined;
   private modal: HTMLElement | null = null; private menuEl: HTMLElement | null = null;
   tool: Item = 'tape'; gw: Phase = 'mass';
   private cut = STOCK; private target: Target = null;
@@ -112,7 +119,7 @@ export class App {
   /** Was sich nur mit gedrückter Taste erledigen lässt, wird beim Antippen nur anvisiert */
   private needsHold(): boolean {
     const t = this.target; if (t?.k === 'part') return this.tool === 'driver' || this.tool === 'wrench';
-    return t?.k === 'slot' && !t.s.err && ['hole', 'bracket', 'mc4', 'plug', 'screw', 'tbolt'].includes(t.s.item);
+    return t?.k === 'slot' && !t.s.err && ['hole', 'bracket', 'screw', 'tbolt'].includes(t.s.item);
   }
   private canUse(): boolean { return !!this.player!.climbs(this.game!.st) || this.nearBoard() || this.nearCabinet(); }
   private touchState(): void {
@@ -131,6 +138,7 @@ export class App {
       case 'laid': return 'Nehmen';
       case 'measure': return 'Messen';
       case 'board': return 'Öffnen';
+      case 'cab': return this.cab && t.end ? 'Verbinden' : 'Nehmen';
       case 'spot': {
         const s = t.s, held = !!st.site.carry || !!st.belt.module || !!st.belt.rail;
         if (s.kind === 'build') return 'Aufbauen'; if (s.kind === 'switch') return 'Fahren';
@@ -167,10 +175,10 @@ export class App {
     if (brief) this.briefing();
   }
   private load(st: State): void {
-    this.world?.dispose(); this.pr?.dispose(); this.yard?.dispose(); this.board?.dispose(); this.flex?.dispose();
+    this.world?.dispose(); this.pr?.dispose(); this.yard?.dispose(); this.board?.dispose(); this.cables?.dispose(); this.cab = null; this.followed = undefined; this.flex?.dispose();
     this.game = new Game(st); this.game.onChange = () => { this.dirty = true; };
-    this.world = new World(this.game.h); this.pr = new PartRenderer(this.game.h.tile); this.yard = new YardView(this.game.h, this.game.h.tile); this.board = new BoardView(this.game.h);
-    this.world.scene.add(this.board.group, this.pr.group, this.yard.group, this.cam, this.ov, this.issueMarks); this.issueMarks.clear();
+    this.world = new World(this.game.h); this.pr = new PartRenderer(this.game.h.tile); this.yard = new YardView(this.game.h, this.game.h.tile); this.board = new BoardView(this.game.h); this.cables = new CableView(this.game.h);
+    this.world.scene.add(this.cables.group, this.board.group, this.pr.group, this.yard.group, this.cam, this.ov, this.issueMarks); this.issueMarks.clear();
     this.flex = new FlexView(this.cam, this.world.tileMat, this.game.h.tile);
     this.resize();
     this.player = new Player(this.game.h, [-0.6, groundY(this.game.h, 0), this.game.h.D / 2 + 3.4]);
@@ -292,7 +300,7 @@ export class App {
     }
   }
   say(r: Result): void { this.sfx.play(r.sound); if (r.msg) this.hud.toast(r.msg, r.ok ? '' : 'bad'); }
-  setTool(i: Item): void { if (this.tool !== i) { if (this.game?.st.hand && (i === 'flex' || this.tool === 'flex')) this.sfx.play('tile'); this.tool = i; this.hold = null; this.vmKey = ''; if (i === 'rail') this.cut = STOCK; } }
+  setTool(i: Item): void { if (this.tool !== i) { if (this.game?.st.hand && (i === 'flex' || this.tool === 'flex')) this.sfx.play('tile'); this.tool = i; this.hold = null; this.dirty = true; if (this.cab && (this.cab.k === 'lead' || !WIRING.includes(i))) this.cab = null; this.vmKey = ''; if (i === 'rail') this.cut = STOCK; } }
   setGw(p: Phase): void { this.gw = p; if (!BELTS[p].includes(this.tool)) this.setTool(this.game!.kit(p)[0]); if (!mode.touch) this.hud.openBag(); this.dirty = true; }
 
   private wheel(d: number, fast: boolean, adjustOnly = false): void {
@@ -312,11 +320,11 @@ export class App {
     const g = this.game!, ph = phaseOf(g.h, g.st);
     let i: Item | undefined;
     if (ph === 'haken') i = this.nextHookTool();
+    else if (ph === 'module') i = this.step?.item;
     else {
       const l = tasks(g.h, g.st, ph), k = l.findIndex((t) => t.have < t.need); i = k < 0 ? undefined : NEXT[ph]?.[k];
       if (ph === 'geruest' && i === 'deck' && l[7].have < l[7].need) i = 'hatch';
       if (i === 'holder') i = this.slotsOf('holder').some((s) => !s.err) ? 'holder' : this.slotsOf('ring').some((s) => !s.err) ? 'ring' : 'hammer';
-      if (ph === 'module' && i === 'midc' && !this.slotsOf('midc').some((s) => !s.err)) i = 'endc';
     }
     return i;
   }
@@ -324,6 +332,11 @@ export class App {
     const g = this.game!, ph = phaseOf(g.h, g.st); if (ph !== this.gw) this.setGw(ph);
     const i = this.nextTool();
     if (i) this.setTool(i); else this.hud.toast(ph === 'elektrik' ? 'Weiter geht es am Zählerschrank (E).' : 'Hier ist gerade kein Teil nötig.');
+  }
+  /** Beim Montieren kommt das nächste Werkzeug von selbst in die Hand, sobald ein Handgriff fertig ist */
+  private follow(take = true): void {
+    const i = this.step?.item ?? null, was = this.followed; this.followed = i;
+    if (take && was !== undefined && i && i !== was && this.gw === 'module' && i !== this.tool && (ITEMS[i].tool || this.game!.count(i) > 0)) { this.setTool(i); if (!mode.touch) this.hud.openBag(); }
   }
   private nextHookTool(): Item {
     const g = this.game!, st = g.st, near = this.nearHook();
@@ -385,10 +398,10 @@ export class App {
         const loose = parts(st, 'screw').filter((s) => (s.tight ?? 0) < 1 && st.tiles[s.key.split(':').slice(1, 4).join(':')]?.out), a = pick([...loose, ...this.slotsOf('screw')], o, d, REACH, 1.5);
         t = a ? (a.key in st.parts ? P(a as Part) : S(a)) : null; break;
       }
-      case 'wrench': { const l = [...parts(st, 'tbolt'), ...parts(st, 'endc'), ...parts(st, 'midc')], under = l.filter((p) => (p.nm ?? 0) < torqueRange(p.item)[0]), a = pick([...under, ...this.slotsOf('tbolt')], o, d) ?? pick(l, o, d); t = a ? (a.key in st.parts ? P(a as Part) : S(a)) : null; break; }
+      case 'wrench': { const l: Part[] = [...parts(st, 'tbolt'), ...parts(st, 'endc'), ...parts(st, 'midc')], under = l.filter((p) => (p.nm ?? 0) < torqueRange(p.item)[0]), a = pick([...under.filter((p) => !g.torqueBlock(p)), ...this.slotsOf('tbolt')], o, d) ?? pick(under, o, d) ?? pick(l, o, d); t = a ? (a.key in st.parts ? P(a as Part) : S(a)) : null; break; }
       case 'cord': t = P(pick(parts(st, 'rail'), o, d)); break;
-      case 'meter': t = P(pick(parts(st, 'plug'), o, d)); break;
-      case 'crimp': t = S(pick(this.slotsOf('mc4'), o, d)); break;
+      case 'meter': t = P(pick(joints(st), o, d)); break;
+      case 'plug': case 'cable': case 'dc': t = this.aimCable(o, d); break;
       case 'hook': t = hit ? S(hookSlot(g.h, st, hit)) : null; break;
       case 'vent': t = hit ? S(ventSlot(g.h, st, hit)) : null; break;
       default: t = S(pick(this.slotsOf(i), o, d));
@@ -406,11 +419,48 @@ export class App {
     this.target = t; this.label();
     this.yard!.highlight(t?.k === 'spot' ? t.s : null, this.todoSpot());
     this.board!.highlight(t?.k === 'board', this.boardDue());
+    this.cables!.aim(t?.k === 'cab' ? t.p : null, this.cam.quaternion, t?.k === 'cab' && !!t.err);
     // Vorschau
     let gh: Slot | null = null;
     if (t?.k === 'slot' && !['screw', 'hole', 'shim'].includes(t.s.item)) gh = { ...t.s, err: g.blocker(t.s) };
     if (t?.k === 'part' && this.gw === 'abbau' && this.tool === 'hand') gh = { ...t.p, err: 'x' };
     this.pr!.setGhost(gh, !!gh && gh.item === 'hook' && !gh.err && !!this.offRafter(gh));
+  }
+  /** Kabel anvisieren: erst das eine Ende, dann das andere */
+  private aimCable(o: V3, d: V3): Target {
+    const g = this.game!, { h, st } = g, i = this.tool, at = (key: string, p: V3, r: number): Slot => ({ key, item: 'plug', p, q: [0, 0, 0, 1], a: p, b: p, r }), leads = openLeads(h, st), ends = h.sides.flatMap((side) => (['+', '-'] as Pol[]).filter((pol) => st.parts[`dc:${side}:${pol}`] && !st.el.dc[`${side}${pol}`]).map((pol) => ({ side, pol })));
+    // Was es nicht mehr gibt, hält man auch nicht mehr fest, etwa nach Rückgängig
+    let c = this.cab; if (c && !(c.k === 'lead' ? leads.some((l) => l.key === (c as { l: Lead }).l.key) : ends.some((e) => e.side === (c as { side: Side }).side && e.pol === (c as { pol: Pol }).pol))) c = this.cab = null;
+    const name = (pol: Pol) => (pol === '+' ? 'Pluskabel' : 'Minuskabel');
+    if (i !== 'cable' && !this.player!.roof) {
+      if (c?.k === 'end') {
+        const end = `${c.side}${c.pol}`, q = pick(portsOf(h, st).map((x) => at(x, portPos(h, st, x), 0.055)), o, d);
+        if (q) { const err = electric.dcBlock(g, end, q.key); return { k: 'cab', p: q.p, end: true, err, text: `${name(c.pol)} in Buchse ${q.key.replace('-', '−')} stecken`, run: () => { const r = electric.dc(g, end, q.key); this.say(r); if (r.ok) this.cab = null; } }; }
+      }
+      const held = c, q = pick(ends.filter((e) => !(held?.k === 'end' && held.side === e.side && held.pol === e.pol)).map((e) => at(`${e.side}${e.pol}`, cableEnd(h, st, e.side, e.pol), 0.07)), o, d);
+      if (q) { const side = q.key[0] as Side, pol = q.key[1] as Pol; return { k: 'cab', p: q.p, text: `Strangkabel ${pol === '+' ? 'Plus' : 'Minus'}${h.sides.length > 1 ? `, ${h.sideNames[side]}` : ''}<small>Klick nimmt es in die Hand</small>`, run: () => { this.cab = { k: 'end', side, pol }; this.sfx.play('pick'); } }; }
+    }
+    const q = pick(leads.map((l) => at(l.key, l.p, 0.13)), o, d), l = q && leads.find((x) => x.key === q.key); if (!l) return null;
+    if (c?.k === 'lead' && l.key !== c.l.key) {
+      const s = join(h, st, c.l, l, i), err = typeof s === 'string' ? s : g.blocker(s);
+      return { k: 'cab', p: l.p, end: true, err, text: `Mit dem ${name(l.pol)} verbinden`, run: () => { if (typeof s === 'string') return; const r = g.place(s); this.say(r); if (r.ok) this.cab = null; } };
+    }
+    if (c?.k === 'lead') return { k: 'cab', p: l.p, text: `${name(l.pol)} in der Hand<small>Klick lässt es wieder los</small>`, run: () => { this.cab = null; } };
+    if (i === 'dc') {
+      const s = dcSlots(h, st, l.side).find((x) => x.key === `dc:${l.side}:${l.pol}`), err = leadErr(st, l, i) ?? (s ? g.blocker(s) : undefined);
+      return { k: 'cab', p: l.p, end: true, err, text: `Strangkabel auf das ${name(l.pol)} stecken`, run: () => { if (!s) return; const r = g.place(s); this.say(r); if (r.ok) this.cab = { k: 'end', side: l.side, pol: l.pol }; } };
+    }
+    const err = leadErr(st, l, i) ?? (i === 'cable' && g.count('cable') < 1 ? `Kein Verlängerungskabel dabei. ${g.whereText('cable')}` : undefined);
+    return { k: 'cab', p: l.p, err, text: `${name(l.pol)} von diesem Modul<small>Klick nimmt es in die Hand</small>`, run: () => { this.cab = { k: 'lead', l }; this.sfx.play('pick'); } };
+  }
+  private syncCables(): void { const c = this.cab; this.cables!.sync(this.game!.st, c?.k === 'end' ? `${c.side}${c.pol}` : ''); }
+  /** Zeichnet das Kabel, das man festhält, bis zum Fadenkreuz oder zum Ziel */
+  private showCable(): void {
+    const c = this.cab, t = this.target, v = this.cables!; this.syncCables(); if (!c) { v.hold(null); return; }
+    const g = this.game!, [o, d] = this.ray(), low = this.player!.pos[1] < groundY(g.h, this.player!.pos[0]) + 1;
+    const from = c.k === 'lead' ? c.l.p : low ? dcWallPath(g.h, g.st, c.side, c.pol)[3] : endLead(g.h, g.st, c.side, c.pol).p;
+    const aimed = t?.k === 'cab' && (t.end || !!t.err) ? t : null, n = Math.min(0.9, Math.max(0.5, dist(o, from) * 0.8));
+    v.hold(from, aimed ? aimed.p : [o[0] + d[0] * n, o[1] + d[1] * n - 0.06, o[2] + d[2] * n], !!aimed?.err);
   }
   /** Sagt, wohin der Haken müsste, wenn er nicht mittig auf dem Sparren sitzt */
   private offRafter(s: Slot): string | null {
@@ -428,12 +478,12 @@ export class App {
       if (t.s.item === 'shim') { const k = st.parts[t.s.key]; h = `Luft zwischen Bügel und Ziegel: ${hookGap(k)} mm<small>${err ?? 'Klick legt ein Plättchen unter'}${err ? ' ' : ', '}Rechtsklick nimmt eins weg</small>`; }
       if (t.s.item === 'hook' && !err) { const off = this.offRafter(t.s); if (off) s = ''; h = `Dachhaken<small>${off ?? 'mittig auf dem Sparren'}</small>`; }
       if (t.s.item === 'sign' && !err) h = 'Kontrollgang machen und freigeben';
-      if (['plug', 'hole', 'bracket', 'mc4', 'screw', 'tbolt'].includes(t.s.item) && !err) h += '<small>gedrückt halten</small>';
+      if (['hole', 'bracket', 'screw', 'tbolt'].includes(t.s.item) && !err) h += '<small>gedrückt halten</small>';
       if (st.hand && !err && !['shim', 'sign'].includes(t.s.item)) h += '<small>Die Pfanne legst du dabei daneben ab</small>';
     } else if (t?.k === 'part') {
       s = 'hit'; const p = t.p; h = ITEMS[p.item].name;
       if (this.tool === 'meter') { const i = p.h!, v = voltageAt(st, p.side!, i); h = `${de(v, 1)} V<small>vom Stringanfang bis Modul ${i + 2}${v === 0 ? '. Weiter vorne im String ist eine Verbindung offen' : ''}</small>`; }
-      if (p.item === 'tbolt' || p.item === 'endc' || p.item === 'midc') { const [a, b] = torqueRange(p.item); h += `<small>${de(p.nm ?? 0, 0)} Nm, Soll ${a} bis ${Math.floor(b)} Nm${(p.nm ?? 0) >= a ? ((p.nm ?? 0) > b + 2 ? '. Überdreht, mit Rechtsklick lösen' : '. Fest') : ''}</small>`; }
+      if (p.item === 'tbolt' || p.item === 'endc' || p.item === 'midc') { const [a, b] = torqueRange(p.item); const why = this.tool === 'wrench' && g.torqueBlock(p); if (why) { s = 'err'; h = `<span class="err">${why}</span>`; } else h += `<small>${de(p.nm ?? 0, 0)} Nm, Soll ${a} bis ${Math.floor(b)} Nm${(p.nm ?? 0) >= a ? ((p.nm ?? 0) > b + 2 ? '. Überdreht, mit Rechtsklick lösen' : '. Fest') : ''}</small>`; }
       if (p.item === 'screw') h += '<small>gedrückt halten bis zum Anschlag</small>';
       if (this.gw === 'abbau' && this.tool === 'hand') h += '<small>Klick: abbauen</small>';
     } else if (t?.k === 'tile') { s = 'hit'; h = 'Dachpfanne herausnehmen'; if (this.tool === 'hand' && this.overlay && st.plan.sides[t.hit.side]) { const pl = this.plannedAt(t.hit); if (pl) h += '<small>geplanter Haken</small>'; } }
@@ -442,6 +492,8 @@ export class App {
     else if (t?.k === 'laid') { s = 'hit'; h = this.tool === 'flex' ? 'Pfanne aufnehmen und Nase ausschleifen' : 'Pfanne aufnehmen'; }
     else if (t?.k === 'measure') { s = 'hit'; h = `${t.m.label} messen`; }
     else if (t?.k === 'board') { s = 'hit'; h = `Bautafel<small>${st.plan.done ? 'Klick öffnet den Bauplan' : 'Klick: Bauplan zeichnen'}</small>`; }
+    else if (t?.k === 'cab') { s = t.err ? 'err' : 'hit'; h = t.err ? `<span class="err">${t.err}</span>` : t.text; }
+    else if (this.cab) h = this.cab.k === 'lead' ? 'Ziel auf das Kabel am anderen Modul<small>Rechtsklick lässt los</small>' : `Ziel auf eine ${this.cab.pol === '+' ? 'Plus' : 'Minus'}buchse unten am Wechselrichter<small>Rechtsklick lässt los</small>`;
     else if (t?.k === 'spot') { [s, h] = this.spotLabel(t.s); }
     else if (t?.k === 'info') h = `${t.text}${st.site.lifts[t.side].built < LIFT_READY ? `<small>Als Nächstes: ${LIFT_STEPS[st.site.lifts[t.side].built]}</small>` : ''}`;
     else if (this.tool === 'flex') { if (st.hand) { s = 'hit'; h = 'Klick: Nase ausschleifen'; } else h = st.laid.length ? 'Ziel auf eine abgelegte Dachpfanne.' : 'Nimm erst eine Dachpfanne heraus.'; }
@@ -514,6 +566,7 @@ export class App {
     if (this.target?.k === 'lay') { this.layDown(this.target.hit); return; }
     if (this.target?.k === 'spot') { this.useSpot(this.target.s); return; }
     if (this.target?.k === 'board') { this.planner(); return; }
+    if (this.target?.k === 'cab') { const c = this.target; if (c.err) this.say({ ok: false, msg: c.err, sound: 'no' }); else { c.run(); this.target = null; } return; }
     if (this.tool === 'flex') { this.startFlex(); return; }
     if (this.tool === 'tile') { this.say(g.spareTile()); return; }
     if (!t || t.k === 'info') { this.sfx.play('no'); return; }
@@ -521,13 +574,13 @@ export class App {
     else if (t.k === 'tile') this.say(g.takeTile(t.hit.side, t.hit.c, t.hit.r));
     else if (t.k === 'laid') this.say(g.pickLaid(t.t.id));
     else if (t.k === 'open') this.say(g.insertTile(t.hit.side, t.hit.c, t.hit.r));
-    else if (t.k === 'part') { if (this.gw === 'abbau' && this.tool === 'hand') this.say(g.remove(t.p)); else if (this.tool === 'driver' || this.tool === 'wrench') this.hold = { t: 0, p: t.p }; }
+    else if (t.k === 'part') { if (this.gw === 'abbau' && this.tool === 'hand') this.say(g.remove(t.p)); else if (this.tool === 'driver' || this.tool === 'wrench') { const why = this.tool === 'wrench' && g.torqueBlock(t.p); if (why) this.say({ ok: false, msg: why, sound: 'no' }); else this.hold = { t: 0, p: t.p }; } }
     else if (t.k === 'slot') {
       const s = t.s;
       if (s.err) { this.say({ ok: false, msg: s.err, sound: 'no' }); return; }
       if (s.item === 'sign') { const r = g.release(s.side!, s); this.say(r.r); if (r.issues.length) { this.markIssues(r.issues.flatMap((i) => (i.p ? [i.p] : []))); this.issueSheet(r.issues.map((i) => i.text), s.side!); } else this.markIssues([]); return; }
       if (s.item === 'shim') { this.say(g.addShim(s.key, 1)); return; }
-      if (['hole', 'bracket', 'mc4', 'plug'].includes(s.item)) { this.hold = { t: 0, s }; return; }
+      if (['hole', 'bracket'].includes(s.item)) { this.hold = { t: 0, s }; return; }
       if (s.item === 'screw' || s.item === 'tbolt') { const r = g.place(s); if (!r.ok) { this.say(r); return; } this.sfx.play(r.sound); this.hold = { t: 0, p: st.parts[s.key] }; return; }
       this.say(g.place(s));
     }
@@ -540,22 +593,25 @@ export class App {
       else { const [a] = torqueRange(h.p.item), b = h.p.nm ?? 0; g.torque(h.p, dt); this.sfx.loop('ratchet', true); if (b < a + 0.6 && h.p.nm! >= a + 0.6) this.sfx.play('torque'); }
       return;
     }
-    const s = h.s!, need = { hole: 1.2, bracket: 1.4, mc4: 0.8, plug: 0.55 }[s.item as 'hole'] ?? 1;
+    const s = h.s!, need = { hole: 1.2, bracket: 1.4 }[s.item as 'hole'] ?? 1;
     this.sfx.loop('hammer', s.item === 'hole' || s.item === 'bracket');
     if (h.t >= need) { this.hold = null; this.sfx.loop('hammer', false); this.say(g.place(s)); }
   }
   private primaryUp(): void {
     const h = this.hold; this.hold = null; this.sfx.loop('hammer', false); this.sfx.loop('drill', false); this.sfx.loop('ratchet', false);
     if (!h || !this.game) return;
-    if (h.s?.item === 'plug' && h.t > 0.06) { this.say(this.game.place(h.s, { loose: true })); this.hud.toast('Der Stecker sitzt, aber es hat nicht geklickt.'); }
-    if (h.p && h.p.item !== 'screw') { const [a, b] = torqueRange(h.p.item), n = h.p.nm ?? 0; this.hud.toast(`${de(n, 0)} Nm${n < a ? ', noch zu locker' : n > b + (h.p.item === 'tbolt' ? 2 : 1.5) ? ', überdreht. Mit Rechtsklick lösen' : ', passt'}`, n < a || n > b + 2 ? 'bad' : 'good'); }
+    if (h.p && h.p.item !== 'screw') { const [a, b] = torqueRange(h.p.item), n = h.p.nm ?? 0; this.hud.toast(`${de(n, 0)} Nm${n < a ? ', noch zu locker' : n > b + (h.p.item === 'tbolt' ? 2 : 1.5) ? ', überdreht. Mit Rechtsklick lösen' : ', passt'}`, n < a || n > b + 2 ? 'bad' : 'good');
+      // Überdreht: Schlüssel in der Hand behalten, zum Lösen
+      if (h.p.item !== 'tbolt') { this.step = moduleStep(this.game.h, this.game.st); this.follow(clampTight(h.p) && n <= b + 1.5); } }
   }
   private secondary(): void {
     const g = this.game!, st = g.st, [o, d] = this.ray();
     if (this.target?.k === 'spot') { this.say(g.clearSpot(this.target.s)); return; }
+    if (this.cab) { this.cab = null; this.hud.toast('Kabel losgelassen'); return; }
+    if (WIRING.includes(this.tool) && !this.player!.roof) { const q = pick(Object.entries(st.el.dc).map(([end, x]): Slot => { const a = portPos(g.h, st, x); return { key: end, item: 'dc', p: a, q: [0, 0, 0, 1], a, b: a, r: 0.055 }; }), o, d); if (q) { this.say(electric.undc(g, q.key)); return; } }
     if (this.tool === 'shim' && this.target?.k === 'slot') { this.say(g.addShim(this.target.s.key, -1)); return; }
     let allow: Item[] = BELTS[this.gw].flatMap((i) => (USES[i] ? [i, USES[i]!] : [i]));
-    if (this.tool === 'driver') allow = ['screw']; else if (this.tool === 'wrench') allow = ['tbolt', 'endc', 'midc'];
+    if (this.tool === 'driver') allow = ['screw']; else if (this.tool === 'wrench') allow = ['tbolt', 'endc', 'midc']; else if (WIRING.includes(this.tool)) allow = WIRING;
     else if (ITEMS[this.tool].tool !== true) allow = [this.tool]; else if (this.gw === 'abbau') allow = SCAFFOLD; else if (this.tool === 'hand') allow = [...allow, 'vent', 'dc'];
     const l = Object.values(st.parts).filter((p) => allow.includes(p.item) && (p.item !== 'screw' || st.tiles[p.key.split(':').slice(1, 4).join(':')]?.out));
     const p = pick(l, o, d, REACH, p0(this.tool)); if (!p) { this.hud.toast('Hier ist nichts zum Ausbauen in Reichweite.'); return; }
@@ -600,9 +656,9 @@ export class App {
 
   // --- Darstellung ---
   private refresh(): void {
-    const g = this.game!; this.slotCache.clear(); this.pr!.sync(g.st.parts, g.st.lines); this.world!.sync(g.st); this.yard!.sync(g.st); this.board!.sync(g.st); this.spotCache = spots(g.h, g.st); this.countNeed(); this.player!.refresh(g.st); this.drawOverlay(); this.dirty = false;
+    const g = this.game!; this.slotCache.clear(); this.pr!.sync(g.st.parts, g.st.lines); this.world!.sync(g.st); this.yard!.sync(g.st); this.board!.sync(g.st); this.syncCables(); this.step = g.st.plan.done ? moduleStep(g.h, g.st) : null; if (!this.hold) this.follow(); this.spotCache = spots(g.h, g.st); this.countNeed(); this.player!.refresh(g.st); this.drawOverlay(); this.dirty = false;
     const ph = phaseOf(g.h, g.st);
-    if (ph !== this.lastPhase) { const fwd = PHASES.indexOf(ph) > PHASES.indexOf(this.lastPhase); if (fwd) { this.hud.toast({ plan: 'Aufmaß fertig. Zeichne jetzt an der Bautafel den Bauplan.', geruest: 'Der Plan steht. Jetzt das Gerüst.', haken: 'Weiter mit den Dachhaken.', schienen: 'Alle Haken sitzen. Weiter mit den Schienen.', module: 'Die Unterkonstruktion steht. Jetzt die Module.', elektrik: 'Alle Module liegen. Weiter mit der Elektrik an der Giebelwand.', abbau: 'Die Anlage läuft. Jetzt das Gerüst abbauen.', abnahme: 'Alles fertig. Mit N startest du die Abnahme.', mass: '' }[ph], 'good'); this.setGw(ph); } else if (this.gw === this.lastPhase) this.setGw(ph); this.lastPhase = ph; this.save(); }
+    if (ph !== this.lastPhase) { const fwd = PHASES.indexOf(ph) > PHASES.indexOf(this.lastPhase); if (fwd) { this.hud.toast({ plan: 'Aufmaß fertig. Zeichne jetzt an der Bautafel den Bauplan.', geruest: 'Der Plan steht. Jetzt das Gerüst.', haken: 'Weiter mit den Dachhaken.', schienen: 'Alle Haken sitzen. Weiter mit den Schienen.', module: 'Die Unterkonstruktion steht. Jetzt die Module, eins nach dem anderen.', elektrik: 'Alle Module liegen. Weiter mit der Durchgangspfanne und den Strangkabeln.', abbau: 'Die Anlage läuft. Jetzt das Gerüst abbauen.', abnahme: 'Alles fertig. Mit N startest du die Abnahme.', mass: '' }[ph], 'good'); this.setGw(ph); } else if (this.gw === this.lastPhase) this.setGw(ph); this.lastPhase = ph; this.save(); }
   }
   private countNeed(): void {
     const g = this.game!, st = g.st; this.need.clear(); if (!st.plan.done) return;
@@ -617,16 +673,24 @@ export class App {
     for (const t of st.laid) if (t.side) { const c = [[-0.16, -0.18], [0.16, -0.18], [0.16, 0.24], [-0.16, 0.24]].map(([a, b]) => toWorld(g.h, t.side!, t.u + a, t.v + b, 0.24)); c.forEach((x, i) => L(x, c[(i + 1) % 4], mk)); }
     for (const side of g.h.sides) {
       const sp = st.plan.sides[side]; if (!sp) continue; const W = (u: number, v: number, n = 0.13) => toWorld(g.h, side, u, v, n);
-      if (this.gw !== 'elektrik' && this.gw !== 'abbau' && this.gw !== 'abnahme') for (const c of cells(sp)) { if (st.parts[`module:${side}:${c.r}.${c.c}`]) continue; L(W(c.u0, c.v0), W(c.u1, c.v0)); L(W(c.u1, c.v0), W(c.u1, c.v1)); L(W(c.u1, c.v1), W(c.u0, c.v1)); L(W(c.u0, c.v1), W(c.u0, c.v0)); }
+      if (this.gw !== 'elektrik' && this.gw !== 'abbau' && this.gw !== 'abnahme') for (const c of cells(sp)) { if (st.parts[`module:${side}:${c.r}.${c.c}`]) continue; const t = this.gw === 'module' && this.step?.keys.includes(`module:${side}:${c.r}.${c.c}`) ? hp : pts; L(W(c.u0, c.v0), W(c.u1, c.v0), t); L(W(c.u1, c.v0), W(c.u1, c.v1), t); L(W(c.u1, c.v1), W(c.u0, c.v1), t); L(W(c.u0, c.v1), W(c.u0, c.v0), t); }
       if (this.gw === 'haken' || this.gw === 'geruest') { const f = roofOf(g.h); for (const l of lines(g.h, side, sp)) rafters(g.h, side, false).forEach((u, ri) => { if (!hookFits(g.h, l, u) || sp.noHook.includes(`${l.r * 2 + l.k}:${ri}`)) return; if (parts(st, 'hook', side).some((h) => hookPos(h).r === l.row && Math.abs(h.p[0] - u) < 0.3)) return; const v = (l.row + 0.5) * f.cl; for (const s of [-1, 1]) L(W(u - 0.09, v - 0.09 * s, 0.14), W(u + 0.09, v + 0.09 * s, 0.14), hp); }); }
     }
+    // Klemmen und Kabel, die als Nächstes dran sind
+    const box = (side: Side, p: V3, n: number) => { const w = fromWorld(g.h, side, p), c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => toWorld(g.h, side, w.u + a * n, w.v + b * n, w.n + 0.02)); c.forEach((x, i) => L(x, c[(i + 1) % 4], fine)); };
+    const s0 = this.gw === 'module' ? this.step : null;
+    if (s0 && s0.item !== 'module') for (const k of s0.keys) {
+      if (s0.item === 'plug' || s0.item === 'cable') { const i = +k.split(':')[2]; for (const l of openLeads(g.h, st)) if (l.side === s0.side && ((l.i === i && l.pol === '+') || (l.i === i + 1 && l.pol === '-'))) box(l.side, l.p, 0.075); }
+      else { const p = st.parts[k] ?? this.slotsOf(s0.item).find((x) => x.key === k); if (p) box(s0.side, p.p, 0.06); }
+    }
     // Elektrik: die Stellen umranden, an denen der nächste Schritt passiert
-    const es = this.gw === 'elektrik' ? this.elecStep() : null, half = { dc: 0.2, bracket: 0.24, inverter: 0.3, mc4: 0.04, label: 0.04 }[es?.mat as 'dc'];
+    const es = this.gw === 'elektrik' ? this.elecStep() : null, half = { dc: 0.1, bracket: 0.24, inverter: 0.3, label: 0.04 }[es?.mat as 'dc'];
     if (es && half) for (const s of slots(g.h, st, es.mat)) {
       if (s.err) continue;
-      const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]): V3 => { if (es.mat !== 'dc') return [s.p[0] + 0.03, s.p[1] + a * half, s.p[2] + b * half]; const w = fromWorld(g.h, s.side!, s.p); return toWorld(g.h, s.side!, w.u + a * half, w.v + b * half, 0.2); });
-      c.forEach((x, i) => L(x, c[(i + 1) % 4], es.mat === 'mc4' || es.mat === 'label' ? fine : hp));
+      const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]): V3 => { if (es.mat !== 'dc') return [s.p[0] + 0.03, s.p[1] + a * half, s.p[2] + b * half]; const w = fromWorld(g.h, s.side!, s.p); return toWorld(g.h, s.side!, w.u + a * half, w.v + b * half, w.n + 0.02); });
+      c.forEach((x, i) => L(x, c[(i + 1) % 4], es.mat === 'dc' || es.mat === 'label' ? fine : hp));
     }
+    if (es?.tool === 'plug') for (const side of g.h.sides) for (const pol of ['+', '-'] as Pol[]) if (st.parts[`dc:${side}:${pol}`] && !st.el.dc[`${side}${pol}`]) { const p = cableEnd(g.h, st, side, pol), c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]): V3 => [p[0] + 0.03, p[1] + a * 0.05, p[2] + b * 0.035]); c.forEach((x, i) => L(x, c[(i + 1) % 4], fine)); }
     if (this.gw === 'geruest' && !st.released) for (const sc of scaffolds(g.h, st)) { const s = sc.side === 'S' ? 1 : -1; for (const d of [sc.inner, sc.outer]) for (let b = 0; b < sc.bays; b++) L([sc.x[b], groundY(g.h, sc.x[b]) + 0.03, s * d], [sc.x[b + 1], groundY(g.h, sc.x[b + 1]) + 0.03, s * d]); for (const x of sc.x) L([x, groundY(g.h, x) + 0.03, s * sc.inner], [x, groundY(g.h, x) + 0.03, s * sc.outer]); }
     const add = (a: number[], c: string) => { if (!a.length) return; const q = new THREE.BufferGeometry(); q.setAttribute('position', new THREE.Float32BufferAttribute(a, 3)); const m = new THREE.LineSegments(q, new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.95 })); this.ov.add(m); };
     add(pts, '#ffd45e');
@@ -654,7 +718,7 @@ export class App {
       else if (c) { const m = this.yard!.crate(c.item), gr = new THREE.Group(); m.castShadow = false; m.scale.setScalar(0.62); m.position.set(-0.28, -0.12, -0.1); gr.rotation.set(0.35, 0, 0); gr.add(m); this.vm.add(gr); return; }
       else {
         const t = toolGeo(k as Item); let mesh: THREE.Mesh;
-        if (t) { mesh = new THREE.Mesh(t.build(), vmMat); mesh.rotation.set(0.12, 0.16, 0); if (this.tool === 'meter' || this.tool === 'level' || this.tool === 'sign' || this.tool === 'crimp') mesh.rotation.set(0.1, 0.25, 0); }
+        if (t) { mesh = new THREE.Mesh(t.build(), vmMat); mesh.rotation.set(0.12, 0.16, 0); if (this.tool === 'meter' || this.tool === 'level' || this.tool === 'sign') mesh.rotation.set(0.1, 0.25, 0); }
         else { const s = shapeOf(itemGeo(k as Item), this.game!.h.tile); mesh = new THREE.Mesh(s.make(), s.mat); mesh.geometry.computeBoundingSphere(); const r = mesh.geometry.boundingSphere!; const f = Math.min(1, 0.17 / r.radius); mesh.scale.setScalar(f); mesh.position.copy(r.center).multiplyScalar(-f); const gr = new THREE.Group(); gr.rotation.set(0.35, -0.6, 0.15); gr.add(mesh); this.vm.add(gr); return; }
         this.vm.add(mesh);
       }
@@ -690,7 +754,11 @@ export class App {
         return st.hand ? 'Klick legt die Pfanne ab.' : 'Nimm an einem grünen Kreuz die Dachpfanne heraus.';
       }
       case 'schienen': return 'Schienen von unten nach oben auf die Haken legen, ausrichten, dann festziehen.';
-      case 'module': return 'Module auflegen, verbinden und klemmen.';
+      case 'module': {
+        if (this.cab) return 'Du hältst das Kabel. Klick jetzt auf das Kabel des Nachbarmoduls.';
+        const s = this.step; if (!s) return 'Alle Module liegen.';
+        return `${!ITEMS[s.item].tool && g.count(s.item) < 1 ? `${this.fetch(s.item)} ` : this.tool === s.item ? '' : `${key('X')} wählt: ${ITEMS[s.item].name}. `}${s.text}${g.h.sides.length > 1 ? ` (${g.h.sideNames[s.side]})` : ''}`;
+      }
       case 'elektrik': return this.elecCoach();
       case 'abbau': {
         const s = st.power ? g.h.sides.find((x) => liftShown(st, x) && (!isEmpty(st.site.lifts[x].top) || !isEmpty(st.site.lifts[x].load) || st.site.lifts[x].at > 0)) : undefined, l = s && st.site.lifts[s], on = s && g.h.sides.length > 1 ? ` (${g.h.sideNames[s]})` : '';
@@ -742,30 +810,32 @@ export class App {
   private elecCoach(): string {
     const g = this.game!, st = g.st, s = this.elecStep(), roof = this.player!.roof;
     if (!s) return `Am Zählerschrank ${mode.touch ? '' : `mit ${key('E')} `}anschließen, messen und einschalten.`;
-    if (g.count(s.mat) < 1) {
+    const c = this.cab;
+    if (c?.k === 'end' && st.parts.inverter) return `Du hältst das ${c.pol === '+' ? 'Pluskabel' : 'Minuskabel'}. ${roof ? 'Steig hinunter und klick' : 'Klick'} unten am Wechselrichter auf eine ${c.pol === '+' ? 'rote Plusbuchse' : 'blaue Minusbuchse'}.`;
+    if (!ITEMS[s.mat].tool && g.count(s.mat) < 1) {
       // Kleinteile für die späteren Schritte gleich mitnennen, das spart Wege
-      const later = tasks(g.h, st, 'elektrik').slice(0, 6).map((t, i) => { const m = USES[NEXT.elektrik![i]] ?? NEXT.elektrik![i]; return { m, n: t.need - t.have - g.count(m) }; }).filter((x) => x.n > 0 && x.m !== s.mat && !ITEMS[x.m].bulk);
+      const later = tasks(g.h, st, 'elektrik').slice(0, 6).map((t, i) => { const m = USES[NEXT.elektrik![i]] ?? NEXT.elektrik![i]; return { m, n: t.need - t.have - g.count(m) }; }).filter((x) => x.n > 0 && x.m !== s.mat && !ITEMS[x.m].bulk && !ITEMS[x.m].tool);
       const also = UP.includes(s.mat) ? [] : later.filter((x) => !UP.includes(x.m));
       return `${this.fetch(s.mat)}${also.length ? ` Nimm gleich mit: ${also.map((x) => `${x.n} × ${ITEMS[x.m].name}`).join(', ')}.` : ''}`;
     }
-    const us = usedSides(g.h, st), side = us.find((x) => !st.parts[`${s.mat}:${x}`]), on = us.length > 1 && side ? ` (${g.h.sideNames[side]})` : '';
+    const us = usedSides(g.h, st), side = us.find((x) => (s.mat === 'dc' ? !st.parts[`dc:${x}:+`] || !st.parts[`dc:${x}:-`] : !st.parts[`${s.mat}:${x}`])), on = us.length > 1 && side ? ` (${g.h.sideNames[side]})` : '';
     const pick = this.tool === s.tool ? '' : `${key('X')} wählt: ${ITEMS[s.tool].name}. `, wall = 'an der Giebelwand rechts am Haus';
     switch (s.tool) {
       case 'vent':
         if (!roof) return `Steig aufs Dach${on}. Dort kommt die Durchgangspfanne neben die Module.`;
         return st.hand || Object.values(st.tiles).some((t) => t.out) ? `${pick}Setz die Durchgangspfanne in die offene Stelle.` : `Nimm mit den Händen neben den Modulen eine Pfanne heraus${on}. Dort kommt die Durchgangspfanne hin.`;
-      case 'dc': return `${pick}${roof ? '' : 'Steig aufs Dach. '}Klick auf die Durchgangspfanne${on}. Die Leitung läuft von dort bis zur Giebelwand.`;
+      case 'dc': return `${pick}${roof ? '' : 'Steig aufs Dach. '}Klick mit dem Strangkabel auf das grün markierte freie Kabel am ersten und am letzten Modul${on}. Das andere Ende hängt danach am Wechselrichter.`;
       case 'bracket': return `${pick}Bohr den Wandhalter ${wall} fest, linke Maustaste gedrückt halten.`;
       case 'inverter': return `${pick}Häng den Wechselrichter ${wall} in den Wandhalter.`;
-      case 'crimp': return `${pick}Unter dem Wechselrichter sind die Leitungsenden grün umrandet. Ziel auf eins und halte die linke Maustaste gedrückt.`;
-      default: return `${pick}Klick unter den Steckern auf die grün umrandeten Stellen.`;
+      case 'plug': return `${pick}Unter dem Wechselrichter hängen die Strangkabel, grün umrandet. Klick auf eins und dann auf die passende Buchse: Plus ist rot, Minus blau.`;
+      default: return `${pick}Klick unter den Buchsen auf die grün umrandeten Stellen.`;
     }
   }
   private gauge(): string | null {
     const g = this.game!, t = this.target, h = this.hold;
     if (h?.p && h.p.item !== 'screw') { const [a, b] = torqueRange(h.p.item), max = h.p.item === 'tbolt' ? 45 : 24, n = h.p.nm ?? 0; return `${de(n, 0)} Nm<div class="bar"><div class="zone" style="left:${(a / max) * 100}%;width:${((b - a) / max) * 100}%"></div><div class="mark" style="left:${Math.min(99, (n / max) * 100)}%"></div></div>`; }
     if (h?.p) return `Einschraubtiefe<div class="bar"><div class="fill" style="width:${(h.p.tight ?? 0) * 100}%"></div></div>`;
-    if (h?.s) { const need = { hole: 1.2, bracket: 1.4, mc4: 0.8, plug: 0.55 }[h.s.item as 'hole'] ?? 1; return `${{ hole: 'Bohren', bracket: 'Festbohren', mc4: 'Crimpen', plug: 'Zusammenstecken' }[h.s.item as 'hole'] ?? ''}<div class="bar"><div class="fill" style="width:${Math.min(100, (h.t / need) * 100)}%"></div></div>`; }
+    if (h?.s) { const need = { hole: 1.2, bracket: 1.4 }[h.s.item as 'hole'] ?? 1; return `${{ hole: 'Bohren', bracket: 'Festbohren' }[h.s.item as 'hole'] ?? ''}<div class="bar"><div class="fill" style="width:${Math.min(100, (h.t / need) * 100)}%"></div></div>`; }
     if (this.tool === 'level' && t?.k === 'part') { const d = (t.p.adj ?? 0) - (t.p.need ?? 0), ok = spindleOk(t.p); return `${ok ? 'Im Wasser' : d > 0 ? 'zu hoch, herunterdrehen' : 'zu niedrig, hochdrehen'}<div class="tube"><div class="bub" style="left:${Math.max(7, Math.min(93, 50 + d * 420))}%"></div></div><small>Mausrad oder ${key('↑')} ${key('↓')}, mit Umschalt schneller</small>`; }
     if (this.tool === 'cord' && t?.k === 'part') { const v = g.st.lines[t.p.line!] ?? 0; return `Abweichung zur Schnur: ${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v)} mm<div class="bar"><div class="zone" style="left:43%;width:14%"></div><div class="mark" style="left:${Math.max(1, Math.min(98, 50 + v * 3.4))}%"></div></div>`; }
     return null;
@@ -800,7 +870,7 @@ export class App {
     } else {
       this.hud.crossVisible(true); this.vm.visible = true;
       if (this.playing()) { if (!this.hold) this.aim(); else if (this.down) this.primaryHold(dt); if (this.turn && this.turn.left <= 0) { this.turn = null; if (!this.needsHold()) { this.primaryDown(); this.primaryUp(); } } }
-      this.hud.showGauge(this.gauge()); this.viewModel(dt);
+      this.showCable(); this.hud.showGauge(this.gauge()); this.viewModel(dt);
     }
     this.measureMarks(); if (mode.touch) this.touchState();
     this.hud.update(g, this.gw, this.tool, this.coach());

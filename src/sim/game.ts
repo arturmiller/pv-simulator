@@ -1,10 +1,11 @@
+import { direct, torqueErr } from './cables';
 import { BELTS, CARRY, ITEMS, SCAFFOLD, USES } from './catalog';
 import { armLocal, colAt, fromWorld, groundY, hash, hasTile, roofOf, sgn, tileKey, toWorld } from './geometry';
 import { houseById } from './houses';
 import { emptyPlan, goodPlan, lines, stringOrder } from './plan';
 import { inspectScaffold } from './rules';
 import { endName, MAX_BAYS, plainScaffold, scaffoldFaults, scaffoldOf } from './scaffold';
-import { hookOffset, hookPos, PAD_H, parts, planLines, railRange, railsOf, scaffolds, screwsOf } from './slots';
+import { hookOffset, hookPos, PAD_H, parts, planLines, portPos, railRange, railsOf, scaffolds, screwsOf, slots } from './slots';
 import { CRATED, delivered, emptySite, firstSide, inStock, isEmpty, LIFT_READY, LIFT_SPEED, LIFT_STEPS, liftGeo, liftShown, loadOf, settle, share, STOCKED, TOP_MAX, type Spot } from './yard';
 import type { Bag, HandTile, House, Issue, Item, Part, Phase, Plan, Result, Side, Slot, State, V3 } from './types';
 
@@ -18,7 +19,7 @@ export function newState(house: string, mode: State['mode'] = 'auftrag'): State 
   const h = houseById(house);
   const st: State = {
     v: 1, house, mode, time: 0, seed: 1, measured: [], plan: emptyPlan(h), parts: {}, tiles: {}, hand: null, laid: [], lines: {}, belt: {}, site: emptySite(), flow: {},
-    ppe: false, released: false, wasReleased: false, power: false, dismantled: false, finished: false, nextId: 1,
+    ppe: false, released: false, wasReleased: false, power: false, dismantled: false, finished: false, nextId: 1, cables: 1,
     el: { mainOn: true, locked: false, tested: false, wires: {}, dc: {}, dcOn: false, acOn: false, meas: {}, pe: false },
     stats: { broken: 0, falls: 0, noPpe: 0, shocks: 0, offcut: 0, taken: {}, dismantle: 0, tripped: 0 },
   };
@@ -58,7 +59,7 @@ export class Game {
   constructor(st: State) {
     this.st = st; this.h = houseById(st.house);
     // Spielstände aus der Zeit vor dem sichtbaren Lager
-    st.flow ??= {}; st.site ??= settle(this.h, st);
+    st.flow ??= {}; st.site ??= settle(this.h, st); modernize(this.h, st);
   }
 
   snap(): void {
@@ -282,7 +283,7 @@ export class Game {
     if (!ITEMS[s.item].tool && s.item !== 'hole' && this.count(s.item) < 1) return `${ITEMS[s.item].name}: nichts mehr dabei. ${this.whereText(s.item)}`;
     return undefined;
   }
-  place(s: Slot, opt: { loose?: boolean } = {}): Result {
+  place(s: Slot): Result {
     const { st, h } = this, why = this.blocker(s);
     if (why) return no(why);
     this.snap();
@@ -316,18 +317,17 @@ export class Game {
         if (s.len! < 3.29) { st.stats.offcut += 0; sound = 'saw'; }
         break;
       }
-      case 'plug': {
+      case 'plug': case 'cable': {
         const f = h.faultyPlug;
         const factory = !!f && f.side === s.side && f.i === s.h && !st.el.meas.faultSeen;
         if (factory) st.el.meas.faultSeen = '1';
-        p.bad = !!opt.loose || factory;
-        sound = opt.loose ? 'tick' : 'click';
-        msg = opt.loose ? undefined : 'Klick';
+        p.bad = factory; sound = 'click'; msg = 'Kabel verbunden';
         break;
       }
       case 'module': sound = 'thud'; break;
       case 'vent': { st.tiles[s.line!] = { vent: true }; sound = 'thud'; break; }
-      case 'net': case 'cable': sound = 'cloth'; break;
+      case 'dc': sound = 'click'; msg = 'Das Strangkabel steckt am Modul. Jetzt ans andere Ende: die Buchse am Wechselrichter.'; break;
+      case 'net': sound = 'cloth'; break;
       case 'hole': sound = 'none'; break;
       default: break;
     }
@@ -371,23 +371,29 @@ export class Game {
       case 'module': {
         const [r, c] = k[2].split('.').map(Number), sp = st.plan.sides[s!]!;
         const o = stringOrder(sp).findIndex((x) => x.r === r && x.c === c);
-        out.push(`plug:${s}:${o - 1}`, `plug:${s}:${o}`);
-        for (const ln of lines(h, s!, sp)) if (ln.r === r && ln.c0 <= c && ln.c1 >= c) { out.push(`midc:${ln.id}:${c - 1}`, `midc:${ln.id}:${c}`); if (ln.c0 === c) out.push(`endc:${ln.id}:L`); if (ln.c1 === c) out.push(`endc:${ln.id}:R`); }
+        for (const j of [o - 1, o]) out.push(`plug:${s}:${j}`, `cable:${s}:${j}`);
+        if (o === 0) out.push(`dc:${s}:-`);
+        if (o === stringOrder(sp).length - 1) out.push(`dc:${s}:+`);
+        // Eine lose Mittelklemme bleibt am Nachbarmodul stehen
+        const mid = (ln: string, b: number, n: number) => { const x = st.parts[`midc:${ln}:${b}`]; if (x && ((x.nm ?? 0) > 0 || !st.parts[`module:${s}:${r}.${n}`])) out.push(x.key); };
+        for (const ln of lines(h, s!, sp)) if (ln.r === r && ln.c0 <= c && ln.c1 >= c) { mid(ln.id, c - 1, c - 1); mid(ln.id, c, c + 1); if (ln.c0 === c) out.push(`endc:${ln.id}:L`); if (ln.c1 === c) out.push(`endc:${ln.id}:R`); }
         break;
       }
       case 'bracket': out.push('inverter'); break;
-      case 'vent': out.push(`dc:${s}`); break;
-      case 'dc': out.push(`mc4:${s}:+`, `mc4:${s}:-`, `label:${s}:+`, `label:${s}:-`); break;
+      case 'vent': out.push(`dc:${s}:+`, `dc:${s}:-`); break;
+      case 'inverter': out.push(...parts(st, 'label').map((x) => x.key)); break;
       default: break;
     }
     return out.flatMap((x) => (st.parts[x] ? [st.parts[x]] : []));
   }
 
   remove(p: Part): Result {
-    const { st } = this;
+    const { st } = this, k = p.key.split(':');
     if (p.item === 'hole') return no('Ein Bohrloch bleibt.');
     if (p.item === 'sign') return no('Das Freigabeschild verschwindet, sobald du das Gerüst veränderst.');
     if ((p.item === 'tbolt' || p.item === 'endc' || p.item === 'midc') && (p.nm ?? 0) > 0) { this.snap(); p.nm = 0; return this.done(ok('Gelöst', 'ratchet')); }
+    if (p.item === 'dc' && st.el.dc[`${p.side}${k[2]}`]) return no('Zieh das Strangkabel erst am Wechselrichter ab.');
+    if (p.item === 'inverter' && Object.keys(st.el.dc).length) return no('Zieh erst die Strangkabel ab.');
     const dep = this.dependents(p);
     if (dep.length) return no(`Erst abbauen, was daran hängt: ${[...new Set(dep.map((d) => ITEMS[d.item].name))].slice(0, 3).join(', ')}`);
     // Der Aufzug lehnt am Gerüst. Vor dem Abbau muss er leer und unten sein.
@@ -399,6 +405,7 @@ export class Game {
     if (p.shims) this.giveBack('shim', s, p.shims, !this.creative);
     let msg: string | undefined = `${ITEMS[p.item].name} ausgebaut`;
     if (p.item === 'vent') st.tiles[p.line!] = { out: true };
+    if (p.item === 'plug') msg = 'Stecker getrennt';
     if (SCAFFOLD.includes(p.item)) {
       if (p.item === 'holder' && st.wasReleased) {
         const l = Number(p.key.split(':')[3]);
@@ -592,6 +599,8 @@ export class Game {
     this.onChange();
     return true;
   }
+  /** Warum sich diese Schraube noch nicht anziehen lässt */
+  torqueBlock(p: Part): string | undefined { return this.creative ? undefined : torqueErr(this.st, p); }
   torque(p: Part, dt: number): void { p.nm = Math.min(60, (p.nm ?? 0) + dt * (p.item === 'tbolt' ? 17 : 9)); this.onChange(); }
   alignLine(id: string, d: number): Result {
     if (!(id in this.st.lines)) return no('Hier liegt noch keine Schiene.');
@@ -604,6 +613,27 @@ export class Game {
   fall(): Result { this.st.stats.falls++; if (this.st.hand) { this.st.hand = null; this.st.stats.broken++; } return this.done({ ok: false, msg: 'Absturz!', sound: 'fall' }); }
   /** Handfeste Kollision: liegt hier ein Belag? */
   colAt(u: number): number { return colAt(this.h, u); }
+}
+
+/** Spielstände aus der Zeit, als das Stringkabel noch an der Schiene hing und man Stecker crimpte */
+function modernize(h: House, st: State): void {
+  if (st.cables) return;
+  st.cables = 1;
+  const bags = [st.belt, ...Object.values(st.site.lifts).flatMap((l) => [l.load, l.top])], old = Object.values(st.parts).filter((p) => p.item === 'cable' || (p.item as string) === 'mc4' || p.item === 'dc');
+  for (const p of old) delete st.parts[p.key];
+  for (const side of h.sides) {
+    const sp = st.plan.sides[side]; if (!sp) continue;
+    const o = stringOrder(sp);
+    // Verbindungen zwischen Modulen, die nicht nebeneinander liegen, brauchen jetzt ein Verlängerungskabel
+    for (const p of parts(st, 'plug', side)) { const i = p.h!; delete st.parts[p.key]; if (o[i + 1] && direct(o[i], o[i + 1])) st.parts[p.key] = p; else if (o[i + 1]) st.parts[`cable:${side}:${i}`] = { ...p, key: `cable:${side}:${i}`, item: 'cable' }; }
+    // War der Strang schon angeschlossen, bleibt er es
+    const pair = [st.el.dc[`${side}+`], st.el.dc[`${side}-`]], right = pair[0]?.[3] === '+' && pair[1]?.[3] === '-' && pair[0][2] === pair[1][2];
+    for (const pol of ['+', '-'] as const) { const s = right ? slots(h, st, 'dc').find((x) => x.key === `dc:${side}:${pol}`) : undefined; const lab = st.parts[`label:${side}:${pol}`]; if (s && !s.err) { st.parts[s.key] = { ...s }; if (lab) { const p = portPos(h, st, st.el.dc[`${side}${pol}`]); lab.p = lab.a = lab.b = [p[0], p[1] - 0.1, p[2]]; } } else { delete st.el.dc[`${side}${pol}`]; delete st.parts[`label:${side}:${pol}`]; } }
+  }
+  if (Object.keys(st.el.dc).length < 2 * h.sides.filter((s) => st.plan.sides[s]).length) { st.power = false; st.el.dcOn = false; }
+  for (const b of bags) for (const i of ['mc4', 'crimp', 'cable', 'dc']) delete (b as Record<string, number>)[i];
+  if (st.site.carry && ['mc4', 'cable', 'dc'].includes(st.site.carry.item)) st.site.carry = null;
+  for (const s of ['S', 'N'] as Side[]) { delete (st.site.out[s] as Record<string, number>).mc4; for (const i of ['cable', 'dc'] as Item[]) { st.site.out[s][i] = parts(st, i, s).length; delete st.site.extra[s][i]; } }
 }
 
 export const hookGap = (p: Part): number => (p.gap0 ?? 5) + 3 * (p.shims ?? 0);
