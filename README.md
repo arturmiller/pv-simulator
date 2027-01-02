@@ -75,6 +75,10 @@ Alles Material liegt sichtbar im Lager, in der Menge aus dem Bauplan plus etwas 
 
 Module montiert man der Reihe nach: erstes Modul, Endklemmen festziehen, Mittelklemmen setzen, nächstes Modul, dann in beliebiger Reihenfolge Kabel verbinden und Mittelklemmen festziehen, und so weiter. Das passende Werkzeug kommt dabei von selbst in die Hand. Nebeneinander liegende Module steckt man mit der Hand direkt zusammen, die Stecker verschwinden dann geschützt unter dem Modul, sonst braucht man ein Verlängerungskabel. Vom ersten und letzten Modul führt je ein Strangkabel zum Wechselrichter.
 
+## Zählerschrank
+
+Sind Wechselrichter und Strangkabel fertig, ist der Zählerschrank grün umrandet. Ein Klick darauf öffnet ihn. Links steht immer der nächste der acht Schritte mit Begründung, das passende Bedienteil leuchtet grün: Strom abschalten, sichern, Spannung prüfen, Adern anklemmen, messen, Sicherung lösen, Strom einschalten, Wechselrichter einschalten. Die Reihenfolge steht in `src/sim/guide.ts`. Andere Handgriffe bleiben möglich und haben dieselben Folgen wie bisher.
+
 ## Veröffentlichen mit GitHub Pages
 
 `.github/workflows/pages.yml` testet und baut bei jedem Push. Veröffentlicht wird nur vom Zweig `main` und nur, wenn das Repository öffentlich ist (im kostenlosen Tarif gibt es Pages nicht für private Repositories).

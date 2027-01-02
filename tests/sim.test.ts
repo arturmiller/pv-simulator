@@ -4,6 +4,7 @@ import { ITEMS } from '../src/sim/catalog';
 import { join, joints, leadErr, moduleStep, openLeads, route, torqueErr, type Step } from '../src/sim/cables';
 import { Player } from '../src/player';
 import { atBoard, boardHit, boardPos } from '../src/sim/board';
+import { cabinetStep } from '../src/sim/guide';
 import { electric, measureString, stringVoltage, voltageAt } from '../src/sim/electric';
 import { Game, hookGap, newState } from '../src/sim/game';
 import { armLocal, fromWorld, rafters, roofOf, toWorld } from '../src/sim/geometry';
@@ -13,7 +14,7 @@ import { inspectPv, inspectScaffold, phaseOf, report, tasks } from '../src/sim/r
 import { hookSlot, parts, pick, scaffoldOf, slots } from '../src/sim/slots';
 import { scaffoldFaults } from '../src/sim/scaffold';
 import { CRATED, delivered, inStock, LIFT_READY, liftGeo, liftParts, loadOf, pickSpot, pile, spots, STOCKED, type Spot } from '../src/sim/yard';
-import type { Item, ScaffoldPlan, Side, V3 } from '../src/sim/types';
+import type { Item, ScaffoldPlan, Side, V3, Wire } from '../src/sim/types';
 
 const built = (id: string, ph: Parameters<typeof autobuild>[1]) => { const g = new Game(newState(id, 'uebung')); autobuild(g, ph); return g; };
 
@@ -307,6 +308,28 @@ describe('Modulmontage', () => {
 });
 
 describe('Elektrik', () => {
+  it('führt am Zählerschrank ohne Fehler bis zum Netz, auch nach falscher Reihenfolge', () => {
+    for (const [id, early] of [['garage', false], ['altbau', false], ['garage', true]] as const) {
+      const g = built(id, 'elektrik'), e = g.st.el; electric.dcSwitch(g);
+      expect(cabinetStep(g.h, g.st).n).toBe(8);
+      Object.assign(e, { mainOn: true, locked: false, tested: false, wires: {}, acOn: false, meas: {} }); g.st.power = false;
+      if (early) electric.dcSwitch(g);
+      const seen: number[] = []; let held: Wire | null = null;
+      for (let i = 0; i < 60 && !g.st.power; i++) {
+        const s = cabinetStep(g.h, g.st, held), [k, a, b] = s.hot.split(':'); if (seen.at(-1) !== s.n) seen.push(s.n);
+        if (k === 'main') electric.main(g); else if (k === 'lock') electric.lock(g); else if (k === 'test') electric.test(g); else if (k === 'dc') electric.dcSwitch(g);
+        else if (k === 'wire') held = a as Wire; else if (k === 'term') { electric.wire(g, held!, a as Wire); held = null; }
+        else if (a === 'pe') electric.pe(g); else electric.measure(g, b as 'S', a as 'voc');
+      }
+      expect(seen).toEqual([1, 2, 3, 4, 5, 6, 7, 8]); expect(g.st.power).toBe(true); expect(g.st.stats.shocks + g.st.stats.tripped).toBe(0); expect(cabinetStep(g.h, g.st).n).toBe(9);
+    }
+  });
+  it('erkennt am Zählerschrank vertauschte Adern und fehlende Vorarbeit', () => {
+    const g = built('garage', 'elektrik'), e = g.st.el; g.st.power = false;
+    Object.assign(e, { mainOn: false, locked: true, tested: true, wires: { L1: 'L2', L2: 'L1', L3: 'L3', N: 'N', PE: 'PE' } });
+    expect(cabinetStep(g.h, g.st)).toMatchObject({ n: 4, hot: 'wire:L1' });
+    delete g.st.parts.inverter; expect(cabinetStep(g.h, g.st).n).toBe(0);
+  });
   it('straft Arbeiten unter Spannung', () => {
     const g = built('garage', 'module'); g.creative = true;
     g.place(slots(g.h, g.st, 'bracket')[0]); g.place(slots(g.h, g.st, 'inverter')[0]);
