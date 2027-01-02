@@ -1,6 +1,7 @@
 import { BELTS, ITEMS, PHASE_NAME, USES } from '../sim/catalog';
 import { electric, polarity, usedSides, WIRE_COLOR, WIRE_NAME, WIRES, type Reading } from '../sim/electric';
 import type { Game } from '../sim/game';
+import { CABINET_STEPS, cabinetStep } from '../sim/guide';
 import { fmtKwp } from '../sim/houses';
 import { tasks, type Report } from '../sim/rules';
 import type { Item, Phase, Result, Wire } from '../sim/types';
@@ -22,28 +23,38 @@ export function stockPanel(g: Game, gw: Phase, close: () => void): HTMLElement {
   return root;
 }
 
+/** Zählerschrank: links der nächste Handgriff mit Begründung, rechts die Geräte. Was dran ist, leuchtet grün. */
 export function electricPanel(g: Game, say: (r: Result) => void, close: () => void): HTMLElement {
-  const root = el('div', 'sheet'); let wire: Wire | null = null, read: Reading | null = null;
-  const act = (r: Result) => { say(r); draw(); };
+  const root = el('div', 'sheet cabinet'); let wire: Wire | null = null, read: Reading | null = null, last: Result | null = null, shown = '';
+  const act = (r: Result) => { say(r); last = r; draw(); };
   const draw = () => {
-    const st = g.st, e = st.el, us = usedSides(g.h, st), y = root.scrollTop; root.innerHTML = '';
-    const top = el('div', 'bar-top'); top.append(el('div', '', `<h2>Zählerschrank und Wechselrichter</h2><p class="mute">Erst freischalten, sichern und prüfen, dann anklemmen. Danach messen, AC einschalten und zuletzt DC.</p>`), btn('Schließen', close, 'main')); root.append(top);
+    const st = g.st, e = st.el, us = usedSides(g.h, st), y = root.scrollTop, now = cabinetStep(g.h, st, wire); root.innerHTML = '';
+    const mark = <T extends HTMLElement>(id: string, b: T): T => { if (id === now.hot) { b.classList.add('next'); b.setAttribute('aria-describedby', 'now'); } return b; };
+    const guide = el('div', 'guide'), list = el('ol', 'steps');
+    CABINET_STEPS.forEach((t, i) => { const k = i + 1, done = k < now.n, li = el('li', done ? 'done' : k === now.n ? 'on' : '', `<i>${done ? '✓' : k}</i><span>${t}</span>`); if (k === now.n) li.setAttribute('aria-current', 'step'); list.append(li); });
+    const card = el('div', `now${now.n === 9 ? ' good' : now.n === 0 ? ' wait' : ''}`, `<small>${now.n === 0 ? 'Noch nicht dran' : now.n === 9 ? 'Geschafft' : `Schritt ${now.n} von ${CABINET_STEPS.length}`}</small><h3>${now.title}</h3><p>${now.what}</p><p class="mute">${now.why}</p>`); card.id = 'now';
+    if (last?.msg) { const m = el('p', `said ${last.ok ? 'good' : 'bad'}`, last.msg); m.setAttribute('role', 'status'); card.append(m); }
+    const head = el('div', 'bar-top'); head.append(el('h2', '', 'Zählerschrank'), mark('close', btn('Schließen', close, now.hot === 'close' ? 'main' : '')));
+    guide.append(head, list, card); root.append(guide);
     const grid = el('div', 'elec');
-    const a = el('div', 'box', '<h3>Zählerschrank (AC)</h3>');
+    const a = el('div', 'box', '<h3>Zählerschrank</h3>');
     const row = (label: string, b: HTMLElement) => { const r = el('div', 'sw', `<span>${label}</span>`); r.append(b); return r; };
-    a.append(row(`<span class="led ${e.mainOn ? 'r' : 'g'}"></span>Hauptschalter ${e.mainOn ? 'ein' : 'aus'}`, btn(e.mainOn ? 'Ausschalten' : 'Einschalten', () => act(electric.main(g)))),
-      row(`<span class="led ${e.locked ? 'g' : ''}"></span>${e.locked ? 'Gesichert' : 'Nicht gesichert'}`, btn(e.locked ? 'Sicherung lösen' : 'Gegen Einschalten sichern', () => act(electric.lock(g)))),
-      row(`<span class="led ${e.tested ? 'g' : ''}"></span>Spannungsfreiheit ${e.tested ? 'festgestellt' : 'nicht geprüft'}`, btn('Prüfen', () => act(electric.test(g)))));
-    a.append(el('p', 'mute', 'Ader des Wechselrichters wählen, dann Klemme anklicken.'));
-    const w = el('div', 'term'); for (const k of WIRES) { const used = e.wires[k], b = btn(k, () => { wire = wire === k ? null : k; draw(); }, wire === k ? 'sel' : ''); b.style.borderColor = WIRE_COLOR[k]; b.style.boxShadow = `inset 0 -6px ${WIRE_COLOR[k]}`; b.title = WIRE_NAME[k]; b.setAttribute('aria-label', `Ader ${WIRE_NAME[k]}${used ? `, auf Klemme ${used}` : ''}`); b.textContent = WIRE_NAME[k]; b.style.fontSize = '13px'; w.append(b); } a.append(w);
-    const tt = el('div', 'term'); for (const k of WIRES) { const on = WIRES.find((x) => e.wires[x] === k), b = btn(on ? `${k} ●` : k, () => { if (!wire) { say({ ok: false, msg: 'Wähle erst eine Ader.', sound: 'no' }); return; } const r = electric.wire(g, wire, k); wire = null; act(r); }); if (on) b.style.background = WIRE_COLOR[on]; tt.append(b); } a.append(tt); grid.append(a);
-    const d = el('div', 'box', `<h3>Wechselrichter (DC)</h3><p class="mute">${st.parts.inverter ? 'Die Strangkabel steckst du direkt unten am Wechselrichter in die Buchsen.' : 'Der Wechselrichter hängt noch nicht an der Wand.'}</p>`);
+    a.append(row(`<span class="led ${e.mainOn ? 'r' : 'g'}"></span>Hauptschalter ${e.mainOn ? 'ein' : 'aus'}`, mark('main', btn(e.mainOn ? 'Ausschalten' : 'Einschalten', () => act(electric.main(g))))),
+      row(`<span class="led ${e.locked ? 'g' : ''}"></span>${e.locked ? 'Gesichert' : 'Nicht gesichert'}`, mark('lock', btn(e.locked ? 'Sicherung lösen' : 'Sichern', () => act(electric.lock(g))))),
+      row(`<span class="led ${e.tested ? 'g' : ''}"></span>${e.tested ? 'Spannung geprüft: 0 V' : 'Spannung nicht geprüft'}`, mark('test', btn('Prüfen', () => act(electric.test(g))))));
+    a.append(el('p', 'cap', 'Adern vom Wechselrichter'));
+    const w = el('div', 'term wires'); for (const k of WIRES) { const used = e.wires[k], b = mark(`wire:${k}`, btn(WIRE_NAME[k], () => { wire = wire === k ? null : k; last = null; draw(); }, wire === k ? 'sel' : '')); b.style.boxShadow = `inset 0 -8px ${WIRE_COLOR[k]}`; b.setAttribute('aria-label', `Ader ${WIRE_NAME[k]}${used ? `, auf Klemme ${used}` : ''}`); if (used) b.append(el('small', '', `auf ${used}`)); w.append(b); } a.append(w);
+    a.append(el('p', 'cap', 'Klemmen im Zählerschrank'));
+    const tt = el('div', 'term'); for (const k of WIRES) { const on = WIRES.find((x) => e.wires[x] === k), b = mark(`term:${k}`, btn(k, () => { if (!wire) { act({ ok: false, msg: 'Wähle erst eine Ader.', sound: 'no' }); return; } const r = electric.wire(g, wire, k); wire = null; act(r); })); b.setAttribute('aria-label', `Klemme ${k}${on ? `, belegt mit ${WIRE_NAME[on]}` : ', frei'}`); if (on) { b.style.background = WIRE_COLOR[on]; b.style.color = on === 'L3' || on === 'PE' ? '#10161b' : '#fff'; } tt.append(b); } a.append(tt); grid.append(a);
+    const m = el('div', 'box', '<h3>Messgerät</h3>'); m.append(el('div', 'read', read ? `${read.value}<small>${read.label}. ${read.hint ?? ''}</small>` : '---<small>Noch nichts gemessen</small>'));
+    for (const s of us) { m.append(el('p', 'cap', `${g.h.sideNames[s]}${polarity(st, s) ? '' : ' (nicht angeschlossen)'}`)); const b = el('div', 'tabs'); for (const [k, t] of [['voc', 'Leerlaufspannung'], ['isc', 'Kurzschlussstrom'], ['riso', 'Isolation']] as const) b.append(mark(`meas:${k}:${s}`, btn(`${e.meas[`${k}:${s}`] ? '✓ ' : ''}${t}`, () => { read = electric.measure(g, s, k); last = { ok: read.good, msg: `${read.value}. ${read.hint ?? ''}` }; draw(); }))); m.append(b); }
+    m.append(el('p', 'cap', 'Erdung'), mark('meas:pe', btn(`${e.meas.pe ? '✓ ' : ''}Schutzleiter`, () => { read = electric.pe(g); last = { ok: read.good, msg: `${read.value}. ${read.hint ?? ''}` }; draw(); }))); grid.append(m);
+    const d = el('div', 'box', `<h3>Wechselrichter</h3><p class="mute">${st.parts.inverter ? 'Die Kabel vom Dach steckst du draußen unten am Wechselrichter ein.' : 'Der Wechselrichter hängt noch nicht an der Wand.'}</p>`);
     for (const s of us) for (const p of ['+', '-']) { const on = e.dc[`${s}${p}`]; d.append(el('div', 'sw', `<span><span class="led ${on ? 'g' : ''}"></span>${us.length > 1 ? `${g.h.sideNames[s]} ` : ''}${p === '+' ? 'Plus' : 'Minus'}</span><span>${on ? `steckt in ${on.replace('-', '−')}` : 'nicht angeschlossen'}</span>`)); }
-    d.append(row(`<span class="led ${e.dcOn ? 'g' : ''}"></span>DC-Trennschalter ${e.dcOn ? 'ein' : 'aus'}`, btn(e.dcOn ? 'Ausschalten' : 'Einschalten', () => act(electric.dcSwitch(g)))), row(`<span class="led ${st.power ? 'g' : e.dcOn ? 'r' : ''}"></span>${st.power ? `Einspeisung ${de(parts440(g) * 0.93, 2)} kW` : 'Keine Einspeisung'}`, el('span'))); grid.append(d);
-    const m = el('div', 'box', '<h3>Messgerät</h3>'); m.append(el('div', 'read', read ? `${read.value}<small>${read.label}. ${read.hint ?? ''}</small>` : '---<small>Messung wählen</small>'));
-    for (const s of us) { m.append(el('p', 'mute', `<br>${g.h.sideNames[s]}${polarity(st, s) ? '' : ' (nicht angeschlossen)'}`)); const b = el('div', 'tabs'); for (const [k, t] of [['voc', 'Leerlaufspannung'], ['isc', 'Kurzschlussstrom'], ['riso', 'Isolation']] as const) b.append(btn(`${e.meas[`${k}:${s}`] ? '✓ ' : ''}${t}`, () => { read = electric.measure(g, s, k); draw(); })); m.append(b); }
-    m.append(btn(`${e.meas.pe ? '✓ ' : ''}Schutzleiter`, () => { read = electric.pe(g); draw(); })); grid.append(m);
+    d.append(row(`<span class="led ${e.dcOn ? 'g' : ''}"></span>DC-Trennschalter ${e.dcOn ? 'ein' : 'aus'}`, mark('dc', btn(e.dcOn ? 'Ausschalten' : 'Einschalten', () => act(electric.dcSwitch(g))))), row(`<span class="led ${st.power ? 'g' : e.dcOn ? 'r' : ''}"></span>${st.power ? `Einspeisung ${de(parts440(g) * 0.93, 2)} kW` : 'Keine Einspeisung'}`, el('span'))); grid.append(d);
     root.append(grid); root.scrollTop = y;
+    // Auf kleinen Bildschirmen zum nächsten Bedienteil rollen, aber nur wenn sich der Schritt geändert hat
+    if (now.hot !== shown) { shown = now.hot; requestAnimationFrame(() => grid.querySelector('.next')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })); }
   };
   draw(); return root;
 }

@@ -1,6 +1,7 @@
 import { add, armLocal, colAt, colCenter, endQ, fromWorld, gableQ, groundY, hasTile, rafters, rayToSegment, roofOf, roofQ, sgn, sideQ, tileKey, toWorld } from './geometry';
 import { dcSlots, jointSlots, moduleErr, rows } from './cables';
 import { cells, lines, STOCK, type Line } from './plan';
+import { rayBox } from './yard';
 import { anchorAxes, FRAME_H, FRAME_W, HATCH_MIN, PAD_H, scaffoldOf, type Scaffold } from './scaffold';
 import type { House, Item, Part, Side, Slot, State, V3 } from './types';
 
@@ -126,6 +127,12 @@ export function eDist(h: House, st: State): { inv: V3; cab: V3; bat: V3 } {
   void st;
   const x = h.L / 2 + 0.01, g = groundY(h, h.L / 2 + 0.5);
   return { inv: [x, g + 1.55, 0.55], cab: [x, g + 1.45, -0.75], bat: [x + 0.2, g + 0.55, 1.55] };
+}
+
+/** Trifft der Blickstrahl den Zählerschrank? */
+export function cabinetHit(h: House, o: V3, d: V3, reach: number): boolean {
+  const [x, y, z] = eDist(h, null as never).cab, t = rayBox(o, d, { min: [x, y - 0.48, z - 0.3], max: [x + 0.24, y + 0.48, z + 0.3] });
+  return t !== null && t <= reach;
 }
 
 /** Wo das lose Ende eines Strangkabels unter dem Wechselrichter hängt */

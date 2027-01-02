@@ -9,7 +9,7 @@ import { colAt, dist, fromWorld, groundY, rafters, roofOf, tileKey, toWorld } fr
 import { billOfMaterials, cells, hookFits, lines, STOCK } from './sim/plan';
 import { planFaults, scaffoldFaults } from './sim/scaffold';
 import { phaseOf, report, screwInRafter, tasks } from './sim/rules';
-import { cableEnd, eDist, hookPos, hookSlot, hooksUnder, parts, pick, planLines, portPos, portsOf, REACH, roofHit, scaffolds, slots, ventSlot, type RoofHit } from './sim/slots';
+import { cabinetHit, cableEnd, eDist, hookPos, hookSlot, hooksUnder, parts, pick, planLines, portPos, portsOf, REACH, roofHit, scaffolds, slots, ventSlot, type RoofHit } from './sim/slots';
 import type { Item, LaidTile, Part, Phase, Result, Side, Slot, State, V3 } from './sim/types';
 import { CRATED, isEmpty, LIFT_READY, LIFT_STEPS, liftGeo, liftParts, liftShown, loadOf, pickSpot, spots, type Spot, UP } from './sim/yard';
 import { Player } from './player';
@@ -18,6 +18,7 @@ import { Hud } from './ui/hud';
 import { fullscreenButton, keys, menuScreen } from './ui/menu';
 import { mode } from './ui/mode';
 import { btn, de, el, key } from './ui/dom';
+import { cabinetStep } from './sim/guide';
 import { electricPanel, finishPanel, reportPanel, stockPanel } from './ui/panels';
 import { extendLabel, openPlanner } from './ui/planner';
 import { TouchControls } from './ui/touch';
@@ -32,7 +33,7 @@ import { YardView } from './view/yardview';
 
 type Target =
   | { k: 'slot'; s: Slot } | { k: 'part'; p: Part } | { k: 'tile'; hit: RoofHit } | { k: 'open'; hit: RoofHit } | { k: 'lay'; hit: RoofHit | null }
-  | { k: 'laid'; t: LaidTile } | { k: 'measure'; m: MeasurePoint } | { k: 'spot'; s: Spot } | { k: 'board' } | { k: 'cab'; p: V3; text: string; err?: string; end?: boolean; set?: boolean; run: () => void } | { k: 'info'; side: Side; text: string } | null;
+  | { k: 'laid'; t: LaidTile } | { k: 'measure'; m: MeasurePoint } | { k: 'spot'; s: Spot } | { k: 'board' } | { k: 'cabinet' } | { k: 'cab'; p: V3; text: string; err?: string; end?: boolean; set?: boolean; run: () => void } | { k: 'info'; side: Side; text: string } | null;
 /** Werkzeuge, mit denen man Kabel anfasst */
 const WIRING: Item[] = ['hand', 'cable', 'dc'];
 const JOINED: Item[] = ['plug', 'cable', 'dc'];
@@ -140,7 +141,7 @@ export class App {
       case 'lay': return 'Ablegen';
       case 'laid': return 'Nehmen';
       case 'measure': return 'Messen';
-      case 'board': return 'Öffnen';
+      case 'board': case 'cabinet': return 'Öffnen';
       case 'cab': return this.cab && t.end ? 'Verbinden' : 'Nehmen';
       case 'spot': {
         const s = t.s, held = !!st.site.carry || !!st.belt.module || !!st.belt.rail;
@@ -363,10 +364,11 @@ export class App {
   private nearBoard(): boolean { return !this.player!.roof && atBoard(this.game!.h, this.player!.pos); }
   /** Der nächste Schritt führt an die Bautafel */
   private boardDue(): boolean { const g = this.game!, st = g.st; return st.plan.done ? this.lastPhase === 'geruest' && !st.released && planFaults(g.h, st.plan).length > 0 : this.lastPhase === 'plan'; }
+  private cabinet(): void { this.open(electricPanel(this.game!, (r) => this.say(r), () => this.closeModal())); }
   private use(): void {
     const g = this.game!, c = this.player!.climbs(g.st);
     if (this.nearBoard() && !c) { this.planner(); return; }
-    if (this.nearCabinet() && !c) { this.open(electricPanel(g, (r) => this.say(r), () => this.closeModal())); return; }
+    if (this.nearCabinet() && !c) { this.cabinet(); return; }
     if (!c) return;
     const heavy = c.ladder ? g.ladderBlock() : undefined;
     if (heavy) { this.say({ ok: false, msg: heavy, sound: 'no' }); return; }
@@ -422,6 +424,7 @@ export class App {
       else if (!t) { const q = pickSpot(liftParts(g.h, st), o, d, REACH); if (q) t = { k: 'info', side: q.side, text: q.text }; }
     }
     if (!p.roof && boardHit(g.h, o, d, REACH) !== null) t = { k: 'board' };
+    if (!p.roof && (!t || this.gw === 'elektrik') && cabinetHit(g.h, o, d, REACH)) t = { k: 'cabinet' };
     // Mit einer Pfanne in der Hand legt ein Klick sie ab, wenn es hier sonst nichts zu tun gibt
     if (st.hand && i !== 'flex' && (!t || (t.k === 'slot' && t.s.err))) t = { k: 'lay', hit };
     this.target = t; this.label();
@@ -505,6 +508,7 @@ export class App {
     else if (t?.k === 'laid') { s = 'hit'; h = this.tool === 'flex' ? 'Pfanne aufnehmen und Nase ausschleifen' : 'Pfanne aufnehmen'; }
     else if (t?.k === 'measure') { s = 'hit'; h = `${t.m.label} messen`; }
     else if (t?.k === 'board') { s = 'hit'; h = `Bautafel<small>${st.plan.done ? 'Klick öffnet den Bauplan' : 'Klick: Bauplan zeichnen'}</small>`; }
+    else if (t?.k === 'cabinet') { s = 'hit'; h = 'Zählerschrank<small>Klick öffnet ihn</small>'; }
     else if (t?.k === 'cab') { s = t.err ? 'err' : 'hit'; h = t.err ? `<span class="err">${t.err}</span>` : t.text; }
     else if (this.cab) h = this.cab.k === 'lead' ? 'Ziel auf das Kabel am anderen Modul<small>Rechtsklick lässt los</small>' : `Ziel auf eine ${this.cab.pol === '+' ? 'Plus' : 'Minus'}buchse unten am Wechselrichter<small>Rechtsklick lässt los</small>`;
     else if (t?.k === 'spot') { [s, h] = this.spotLabel(t.s); }
@@ -512,7 +516,7 @@ export class App {
     else if (this.tool === 'flex') { if (st.hand) { s = 'hit'; h = 'Klick: Nase ausschleifen'; } else h = st.laid.length ? 'Ziel auf eine abgelegte Dachpfanne.' : 'Nimm erst eine Dachpfanne heraus.'; }
     else if (this.tool === 'tile') h = 'Klick: Ersatzpfanne in die Hand nehmen';
     const c = this.player!.climbs(st), extra: string[] = [];
-    if (mode.touch) { /* dafür gibt es die gelbe Taste */ } else if (c) extra.push(`${key('E')} ${c.label}`); else if (this.nearBoard()) extra.push(`${key('E')} Bauplan öffnen`); else if (this.nearCabinet()) extra.push(`${key('E')} Zählerschrank und Wechselrichter`);
+    if (mode.touch) { /* dafür gibt es die gelbe Taste */ } else if (c) extra.push(`${key('E')} ${c.label}`); else if (this.nearBoard()) extra.push(`${key('E')} Bauplan öffnen`); else if (this.nearCabinet() && t?.k !== 'cabinet') extra.push(`${key('E')} Zählerschrank und Wechselrichter`);
     this.hud.aimAt(s, `${h}${extra.length ? `<div style="margin-top:6px">${extra.join(' &nbsp; ')}</div>` : ''}`);
   }
   private plannedAt(h: RoofHit): boolean { const g = this.game!, sp = g.st.plan.sides[h.side]; if (!sp) return false; const f = roofOf(g.h); return lines(g.h, h.side, sp).some((l) => l.row === h.r && rafters(g.h, h.side, false).some((u) => u > l.u0 && u < l.u1 && Math.floor((u + f.half) / f.cw) === h.c)); }
@@ -579,6 +583,7 @@ export class App {
     if (this.target?.k === 'lay') { this.layDown(this.target.hit); return; }
     if (this.target?.k === 'spot') { this.useSpot(this.target.s); return; }
     if (this.target?.k === 'board') { this.planner(); return; }
+    if (this.target?.k === 'cabinet') { this.cabinet(); return; }
     if (this.target?.k === 'cab') { const c = this.target; if (c.err) this.say({ ok: false, msg: c.err, sound: 'no' }); else { c.run(); this.target = null; } return; }
     if (this.tool === 'flex') { this.startFlex(); return; }
     if (this.tool === 'tile') { this.say(g.spareTile()); return; }
@@ -703,6 +708,7 @@ export class App {
       const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]): V3 => { if (es.mat !== 'dc') return [s.p[0] + 0.03, s.p[1] + a * half, s.p[2] + b * half]; const w = fromWorld(g.h, s.side!, s.p); return toWorld(g.h, s.side!, w.u + a * half, w.v + b * half, w.n + 0.02); });
       c.forEach((x, i) => L(x, c[(i + 1) % 4], es.mat === 'dc' || es.mat === 'label' ? fine : hp));
     }
+    if (this.gw === 'elektrik' && !es && !st.power) { const e = eDist(g.h, st).cab, c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]): V3 => [e[0] + 0.25, e[1] + a * 0.5, e[2] + b * 0.33]); c.forEach((x, i) => L(x, c[(i + 1) % 4], hp)); }
     if (es?.tool === 'hand') for (const side of g.h.sides) for (const pol of ['+', '-'] as Pol[]) if (st.parts[`dc:${side}:${pol}`] && !st.el.dc[`${side}${pol}`]) { const p = cableEnd(g.h, st, side, pol), c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]): V3 => [p[0] + 0.03, p[1] + a * 0.05, p[2] + b * 0.035]); c.forEach((x, i) => L(x, c[(i + 1) % 4], fine)); }
     if (this.gw === 'geruest' && !st.released) for (const sc of scaffolds(g.h, st)) { const s = sc.side === 'S' ? 1 : -1; for (const d of [sc.inner, sc.outer]) for (let b = 0; b < sc.bays; b++) L([sc.x[b], groundY(g.h, sc.x[b]) + 0.03, s * d], [sc.x[b + 1], groundY(g.h, sc.x[b + 1]) + 0.03, s * d]); for (const x of sc.x) L([x, groundY(g.h, x) + 0.03, s * sc.inner], [x, groundY(g.h, x) + 0.03, s * sc.outer]); }
     const add = (a: number[], c: string) => { if (!a.length) return; const q = new THREE.BufferGeometry(); q.setAttribute('position', new THREE.Float32BufferAttribute(a, 3)); const m = new THREE.LineSegments(q, new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.95 })); this.ov.add(m); };
@@ -822,7 +828,11 @@ export class App {
   }
   private elecCoach(): string {
     const g = this.game!, st = g.st, s = this.elecStep(), roof = this.player!.roof;
-    if (!s) return `Am Zählerschrank ${mode.touch ? '' : `mit ${key('E')} `}anschließen, messen und einschalten.`;
+    if (!s) {
+      if (st.power) return 'Die Anlage ist am Netz.';
+      const n = cabinetStep(g.h, st);
+      return `${this.nearCabinet() ? 'Klick auf den grün umrandeten Zählerschrank' : `${roof ? 'Steig hinunter. ' : ''}Geh zum Zählerschrank, er hängt grün umrandet an der Giebelwand rechts am Haus`}. Dort: ${n.title} (Schritt ${n.n} von 8).`;
+    }
     const c = this.cab;
     if (c?.k === 'end' && st.parts.inverter) return `Du hältst das ${c.pol === '+' ? 'Pluskabel' : 'Minuskabel'}. ${roof ? 'Steig hinunter und klick' : 'Klick'} unten am Wechselrichter auf eine ${c.pol === '+' ? 'rote Plusbuchse' : 'blaue Minusbuchse'}.`;
     if (!ITEMS[s.mat].tool && g.count(s.mat) < 1) {
